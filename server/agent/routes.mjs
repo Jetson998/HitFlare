@@ -1,4 +1,5 @@
 import {readImageForm} from "../media-upload.mjs";
+import { readFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
@@ -9,7 +10,7 @@ import { createAgentStore } from "./store.mjs";
 import { createAgentModel, modelErrorMessage, AGENT_TIMEOUT_MS } from "./model.mjs";
 import { validateProviderUrl } from "../provider-network.mjs";
 import { providerFailure } from "../call-metadata.mjs";
-import { PROTOCOL_VERSION, parse, checkVersion, sendSchema, draftSchema, editSchema, versionSchema, generateSchema, retrySchema, threadSchema, selectionSchema, importSchema } from "./schema.mjs";
+import { PROTOCOL_VERSION, parse, checkVersion, sendSchema, draftSchema, editSchema, versionSchema, generateSchema, retrySchema, threadSchema, selectionSchema, importSchema, mediaAssetSchema } from "./schema.mjs";
 import { previewEdge, previewImage, sendCachedImage } from "../media-preview.mjs";
 
 export async function createCreativeAgent({ dataDir, auth, workspace, model, generations, imageJobs }) {
@@ -173,6 +174,15 @@ export async function createCreativeAgent({ dataDir, auth, workspace, model, gen
                 const asset = store.asset(user.id, input.sourceThreadId, input.assetId);
                 return json(res, 201, { asset: input.sourceThreadId === id ? { id: asset.id, title: asset.title, mime: asset.mime } : store.addAsset(user.id, id, asset) });
             }
+            if (section === "assets" && !itemId && req.method === "POST" && req.headers["content-type"]?.startsWith("application/json")) {
+                const input = parse(mediaAssetSchema, await inputJson());
+                const row = workspace.media(user.id, input.storageKey);
+                const bytes = await readFile(row.path);
+                const format = await fileTypeFromBuffer(bytes);
+                if (!format || !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(format.mime)) throw new InputError("请选择 PNG、JPEG、WebP 或 GIF 图片");
+                if (auth.userFromRequest(req)?.id !== user.id) throw new InputError("请重新登录", 401);
+                return json(res, 201, { asset: store.addAsset(user.id, id, { title: input.title || "参考图", mime: format.mime, bytes }) });
+            }
             if (section === "assets" && !itemId && req.method === "POST") {
                 const {file}=await readImageForm(req,"file");
                 if(!file?.bytes) throw new InputError("请选择图片文件");
@@ -236,15 +246,16 @@ export async function createCreativeAgent({ dataDir, auth, workspace, model, gen
                         if (config.apiFormat !== "openai" || !validateProviderUrl(config.baseUrl) || selected?.script?.trim()) throw new InputError("对话出图需使用公开地址、无自定义脚本的 OpenAI 图像渠道", 403);
                         const prefs = workspace.preferences(user.id);
                         const count = Math.max(1, Math.min(10, Math.floor(Number(prefs.count) || 1)));
+                        const fields = { ...(input.quality ? { quality: input.quality } : {}), ...(input.size ? { size: input.size } : {}), ...(input.background ? { background: input.background } : {}), ...(input.outputFormat ? { outputFormat: input.outputFormat } : {}), ...(input.frameCount ? { frameCount: input.frameCount } : {}), ...(input.frameDurationMs ? { frameDurationMs: input.frameDurationMs } : {}) };
+                        imageJobs.prepare(user.id, input.image.model, fields);
                         const references = [];
                         for (const ref of current.content.references) {
                             const asset = store.asset(user.id, id, ref.id);
                             const media = await workspace.saveMedia(user.id, Readable.from([asset.bytes]), "image", () => {}, { key: `agent-ref:${id}:${ref.id}`, inputHash: createHash("sha256").update(asset.bytes).digest("hex") });
                             references.push({ id: ref.id, name: ref.title, type: media.mimeType, storageKey: media.id });
                         }
-                        const task = generations.createTask(user.id, { clientRequestId: randomUUID(), kind: "image", channelId: input.image.channelId, model: input.image.model, prompt: current.content.prompt, requestedCount: count, params: { quality: input.quality || prefs.quality || "auto", size: input.size || "", count: String(count), background: input.background || "", systemPrompt: prefs.systemPrompt || "", imageModel: input.image.model }, references });
+                        const task = generations.createTask(user.id, { clientRequestId: randomUUID(), kind: "image", channelId: input.image.channelId, model: input.image.model, prompt: current.content.prompt, requestedCount: count, params: { quality: input.quality || prefs.quality || "auto", size: input.size || "", count: String(count), background: input.background || "", outputFormat: input.outputFormat || "", frameCount: input.frameCount || "", frameDurationMs: input.frameDurationMs || "", systemPrompt: prefs.systemPrompt || "", imageModel: input.image.model }, references });
                         const next = change(user.id, id, thread => { const item = find(thread); if (item.imageTask?.taskId === "starting") item.imageTask = { taskId: task.taskId, planVersion: item.version }; });
-                        const fields = { ...(input.quality ? { quality: input.quality } : {}), ...(input.size ? { size: input.size } : {}), ...(input.background ? { background: input.background } : {}) };
                         for (let slot = 0; slot < count; slot++) imageJobs.dispatch(user.id, task.taskId, { slotIndex: slot, ...fields });
                         return json(res, 202, snapshot(next));
                     } catch (error) {

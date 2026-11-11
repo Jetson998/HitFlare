@@ -33,7 +33,7 @@ const DEFAULT_PREFERENCES = {
     imageModel: "gpt-image-2.5-sunburst", videoModel: "", textModel: "gpt-5.6-sol", audioModel: "",
     audioVoice: "alloy", audioFormat: "mp3", audioSpeed: "1", audioInstructions: "",
     videoSeconds: "6", vquality: "720", videoGenerateAudio: "true", videoWatermark: "false", videoMode: "frames",
-    systemPrompt: "", reasoningEffort: "auto", quality: "auto", size: "1:1", background: "", count: "1", canvasImageCount: "3",
+    systemPrompt: "", reasoningEffort: "auto", quality: "auto", size: "1:1", background: "", outputFormat: "", frameCount: "", frameDurationMs: "", count: "1", canvasImageCount: "3",
 };
 
 export async function createWorkspaceStore(dataDir, keyring = process.env.HITFLARE_KEYRING, sourceFetch, seedItems = []) {

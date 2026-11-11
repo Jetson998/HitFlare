@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { workspaceRequest, workspaceJson, fetchRuntimeSecret } from "@/services/api/workspace";
 import { useUserStore } from "./use-user-store";
 import { nanoid } from "nanoid";
+import ipaddr from "ipaddr.js";
 
 import i18n from "@/i18n";
 import { isCurrentUserAdmin, requireAdminAction } from "@/lib/permissions";
@@ -55,6 +56,9 @@ export type AiConfig = {
     quality: string;
     size: string;
     background: string;
+    outputFormat: string;
+    frameCount: string;
+    frameDurationMs: string;
     count: string;
     canvasImageCount: string;
     proxyEnabled: boolean;
@@ -108,6 +112,9 @@ export const defaultConfig: AiConfig = {
     quality: "auto",
     size: "1:1",
     background: "",
+    outputFormat: "",
+    frameCount: "",
+    frameDurationMs: "",
     count: "1",
     canvasImageCount: "3",
     proxyEnabled: false,
@@ -201,7 +208,14 @@ export function resolveModelScript(config: AiConfig, value: string) {
 export function imageRunsOnServer(config: AiConfig, value = config.model || config.imageModel) {
     if (!value || resolveModelScript(config, value)) return false;
     const found = findChannelModel(config, value);
-    return Boolean(found && found.channel.apiFormat !== "gemini");
+    if (!found || found.channel.apiFormat === "gemini") return false;
+    try {
+        const url = new URL(found.channel.baseUrl);
+        const host = url.hostname.replace(/^\[|\]$/g, "");
+        return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash
+            && host !== "localhost" && !host.endsWith(".localhost")
+            && (!ipaddr.isValid(host) || ipaddr.process(host).range() === "unicast");
+    } catch { return false; }
 }
 
 function isAiConfigReady(config: AiConfig, model: string) {

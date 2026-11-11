@@ -4,6 +4,7 @@ import {fetchRuntimeSecret,workspaceJson} from "@/services/api/workspace";
 import axios from "axios";
 
 import i18n from "@/i18n";
+import { effectiveOutputFormat, frameCountForRequest, frameDurationForRequest, type ImageOutputFormat } from "@/lib/image-output";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
@@ -135,7 +136,7 @@ function normalizeBackground(background: string | undefined) {
 }
 
 /** Map "quality + ratio" to an explicit pixel dimension like "3840x2160". */
-function resolveSize(quality: string | undefined, ratio: string): string {
+function resolveSize(quality: string | undefined, ratio: string, format: ImageOutputFormat): string {
     const parsedRatio = parseImageRatio(ratio);
     const scale = quality === "high" || quality === "xhigh" || quality === "max" ? "4k" : quality === "medium" || quality === "hd" ? "2k" : "1k";
     const preset = imageSizePresets[scale][ratio];
@@ -158,7 +159,7 @@ function resolveSize(quality: string | undefined, ratio: string): string {
 
     const width = isLandscape ? longSide : shortSide;
     const height = isLandscape ? shortSide : longSide;
-    validateImageSize(width, height);
+    validateImageSize(width, height, format);
     return `${width}x${height}`;
 }
 
@@ -183,32 +184,42 @@ function parseImageDimensions(value: string) {
     return { width: Number(match[1]), height: Number(match[2]) };
 }
 
-function validateImageSize(width: number, height: number) {
+function validateImageSize(width: number, height: number, format: ImageOutputFormat) {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) throw new Error(apiText("positiveImageDimensions"));
     if (width % IMAGE_SIZE_STEP !== 0 || height % IMAGE_SIZE_STEP !== 0) throw new Error(apiText("imageDimensionStep"));
     if (Math.max(width, height) > IMAGE_MAX_EDGE) throw new Error(apiText("imageEdgeLimit"));
     if (Math.max(width, height) / Math.min(width, height) > IMAGE_MAX_RATIO) throw new Error(apiText("imageRatioLimit"));
     const pixels = width * height;
-    if (pixels < IMAGE_MIN_PIXELS || pixels > IMAGE_MAX_PIXELS) throw new Error(apiText("imagePixelLimit"));
+    if (format !== "gif" && pixels < IMAGE_MIN_PIXELS) throw new Error(apiText("imagePixelMinimum"));
+    if (pixels > IMAGE_MAX_PIXELS) throw new Error(apiText("imagePixelLimit"));
 }
 
-function resolveRequestSize(quality: string | undefined, size: string) {
+function resolveRequestSize(quality: string | undefined, size: string, format: ImageOutputFormat = "png") {
     const value = size.trim();
     if (!value || value.toLowerCase() === "auto") return undefined;
     const dimensions = parseImageDimensions(value);
     if (dimensions) {
-        validateImageSize(dimensions.width, dimensions.height);
+        validateImageSize(dimensions.width, dimensions.height, format);
         return `${dimensions.width}x${dimensions.height}`;
     }
-    if (value.includes(":")) return resolveSize(quality, value);
+    if (value.includes(":")) return resolveSize(quality, value, format);
     throw new Error(apiText("invalidImageSizeFormat"));
 }
 
 export function openAIImageFields(config: AiConfig) {
+    const model = config.model || config.imageModel;
+    const format = effectiveOutputFormat(model, config.outputFormat);
+    const frameCount = frameCountForRequest(format, config.frameCount);
+    const frameDurationMs = frameDurationForRequest(format, config.frameDurationMs);
+    if (frameCount === "invalid" || frameDurationMs === "invalid") throw new Error("帧数须为 2–16 的整数，每帧时长须为 20–2000 且是 10 的毫秒倍数");
     const quality = normalizeQuality(config.quality);
-    const size = resolveRequestSize(quality, config.size);
-    const background = normalizeBackground(config.background);
-    return {...(quality ? {quality} : {}), ...(size ? {size} : {}), ...(background ? {background} : {})};
+    const size = resolveRequestSize(quality, config.size, format);
+    if (format === "gif" && size) {
+        const dimensions = parseImageDimensions(size)!;
+        if (dimensions.width * dimensions.height * (frameCount ?? 9) > IMAGE_MAX_PIXELS) throw new Error(apiText("imagePixelLimit"));
+    }
+    const background = format === "png" ? normalizeBackground(config.background) : undefined;
+    return {...(quality ? {quality} : {}), ...(size ? {size} : {}), ...(background ? {background} : {}), ...(format !== "png" ? {outputFormat: format} : {}), ...(frameCount ? {frameCount: String(frameCount)} : {}), ...(frameDurationMs ? {frameDurationMs: String(frameDurationMs)} : {})};
 }
 
 function resolveGeminiImageConfig(config: AiConfig) {

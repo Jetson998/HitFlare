@@ -95,9 +95,48 @@ function TemplateImageSlot({ slot, image, disabled, uploading, onSet, onRemove, 
 }) {
     const { message } = App.useApp();
     const inputRef = useRef<HTMLInputElement>(null);
+    const rootRef = useRef<HTMLElement>(null);
+    const pasteCatcherRef = useRef<HTMLDivElement>(null);
+    const pasteArmedRef = useRef(false);
+    const onSetRef = useRef(onSet);
+    onSetRef.current = onSet;
+    const disabledRef = useRef(disabled);
+    disabledRef.current = disabled;
     const dragDepthRef = useRef(0);
     const [dragActive, setDragActive] = useState(false);
     const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+    useEffect(() => {
+        const onPaste = (event: ClipboardEvent) => {
+            if (disabledRef.current) return;
+            const data = event.clipboardData;
+            const typed = data ? Array.from(data.files).filter(file => file.type.startsWith("image/")) : [];
+            const files = typed.length ? typed : Array.from(data?.items || []).flatMap(item => {
+                if (item.kind !== "file" || !item.type.startsWith("image/")) return [];
+                const file = item.getAsFile();
+                return file ? [file.type.startsWith("image/") ? file : new File([file], file.name || "clipboard.png", { type: item.type })] : [];
+            });
+            const target = event.target instanceof Node ? event.target : null;
+            const catcher = pasteCatcherRef.current;
+            const onCatcher = Boolean(catcher && target && (target === catcher || catcher.contains(target)));
+            const inSlot = Boolean(rootRef.current && target && rootRef.current.contains(target));
+            if (!files.length) {
+                if (pasteArmedRef.current && onCatcher) {
+                    pasteArmedRef.current = false;
+                    message.error("剪贴板中没有可用图片");
+                }
+                return;
+            }
+            if (!inSlot && !pasteArmedRef.current && !onCatcher) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            pasteArmedRef.current = false;
+            if (catcher) catcher.textContent = "";
+            const file = files[0];
+            void onSetRef.current(file, file.name || "clipboard.png");
+        };
+        window.addEventListener("paste", onPaste, true);
+        return () => window.removeEventListener("paste", onPaste, true);
+    }, [message]);
     useEffect(() => {
         if (!menu) return;
         const close = () => setMenu(null);
@@ -118,16 +157,22 @@ function TemplateImageSlot({ slot, image, disabled, uploading, onSet, onRemove, 
         setMenu({ x: Math.max(8, Math.min(x, window.innerWidth - width - 8)), y: Math.max(8, Math.min(y, window.innerHeight - height - 8)) });
     };
     async function pasteImage() {
+        setMenu(null);
         try {
             const items = await navigator.clipboard.read();
             const type = items.flatMap(item => item.types).find(value => value.startsWith("image/"));
             const item = items.find(value => value.types.includes(type || ""));
-            if (!item || !type) throw new Error();
-            await onSet(await item.getType(type), "clipboard.png");
-        } catch { message.error("剪贴板中没有可用图片"); }
+            if (item && type) {
+                await onSet(await item.getType(type), "clipboard.png");
+                return;
+            }
+        } catch { /* 按钮读不到图片时，改等用户粘贴 */ }
+        pasteArmedRef.current = true;
+        window.setTimeout(() => pasteCatcherRef.current?.focus(), 0);
+        message.info({ key: "template-clipboard", content: `按钮读不到这张图，请按 ${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘V" : "Ctrl+V"} 粘贴` });
     }
     const addClass = `grid size-16 shrink-0 place-items-center rounded-xl transition-colors ${uploading ? "border border-[#E6E8EE] bg-white dark:border-stone-700 dark:bg-stone-950" : "bg-[#F3F4F6] text-[#374151] hover:bg-[#E5E7EB] hover:text-[#111827] disabled:opacity-40 dark:bg-stone-800 dark:text-stone-200 dark:hover:bg-stone-700"}`;
-    return <section className="space-y-2">
+    return <section ref={rootRef} className="relative space-y-2">
         <span className="block text-sm font-medium leading-5">{slot.label}{slot.required ? <span className="ml-1 text-red-500">*</span> : null}</span>
         <div
             className={`overflow-hidden rounded-2xl border px-3 py-3 transition-colors dark:border-stone-700 ${dragActive ? "border-[#111827] bg-[#F3F4F6] dark:border-stone-100 dark:bg-stone-900" : "border-[#E6E8EE]"}`}
@@ -154,5 +199,6 @@ function TemplateImageSlot({ slot, image, disabled, uploading, onSet, onRemove, 
             <button type="button" className="block w-full rounded-lg px-3 py-2 text-left text-[13px] leading-5 text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40 dark:text-stone-100 dark:hover:bg-white/10" disabled={disabled} onClick={() => { setMenu(null); void pasteImage(); }}>剪切板</button>
         </div> : null}
         <input ref={inputRef} type="file" accept="image/*" className="sr-only" disabled={disabled} onChange={event => { const file = event.target.files?.[0]; if (file) void onSet(file, file.name); event.target.value = ""; }} />
+        <div ref={pasteCatcherRef} contentEditable suppressContentEditableWarning tabIndex={-1} aria-hidden="true" className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0" />
     </section>;
 }

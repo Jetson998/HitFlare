@@ -11,7 +11,7 @@ export function SettingsDialog({ open, title, onClose, children }: { open: boole
             destroyOnHidden
             width="min(440px, calc(100vw - 32px))"
             onCancel={onClose}
-            styles={{ body: { maxHeight: "calc(100dvh - 148px)", overflowY: "auto", paddingTop: 8 } }}
+            styles={{ body: { maxHeight: "calc(100dvh - 148px)", overflowY: "auto", marginInline: -24, paddingTop: 8, paddingInline: 24, scrollbarGutter: "stable" } }}
         >
             {children}
         </Modal>

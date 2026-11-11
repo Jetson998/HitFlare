@@ -93,10 +93,38 @@ function ReferenceAddSpinner() {
     );
 }
 
+
+const pasteShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘V" : "Ctrl+V";
+
+function imageFilesFromPaste(data: DataTransfer | null) {
+    if (!data) return [];
+    const typed = Array.from(data.files).filter(file => file.type.startsWith("image/"));
+    if (typed.length) return typed;
+    const named = Array.from(data.files).flatMap(file => {
+        const ext = file.name.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
+        const mime = ext === "png" ? "image/png" : ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "webp" ? "image/webp" : ext === "gif" ? "image/gif" : "";
+        return mime ? [new File([file], file.name, { type: mime })] : [];
+    });
+    if (named.length) return named;
+    const files: File[] = [];
+    for (const item of Array.from(data.items)) {
+        if (item.kind !== "file" || !item.type.startsWith("image/")) continue;
+        const file = item.getAsFile();
+        if (!file) continue;
+        files.push(file.type.startsWith("image/") ? file : new File([file], file.name || "clipboard.png", { type: item.type }));
+    }
+    return files;
+}
+
 export default function ImagePage() {
     const { message } = App.useApp();
     const { t } = useTranslation();
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const pasteCatcherRef = useRef<HTMLDivElement>(null);
+    const pasteArmedRef = useRef(false);
+    const pasteBlockedRef = useRef(false);
+    const generateTabRef = useRef(true);
+    const addPastedReferencesRef = useRef<(files: File[]) => void>(() => undefined);
     const dragDepthRef = useRef(0);
     const config = useConfigStore((state) => state.config);
     const effectiveConfig = useEffectiveConfig();
@@ -137,6 +165,30 @@ export default function ImagePage() {
         window.addEventListener("scroll", close, true);
         return () => { window.removeEventListener("pointerdown", close); window.removeEventListener("keydown", onKey); window.removeEventListener("scroll", close, true); };
     }, [referenceMenu]);
+    useEffect(() => {
+        const onPaste = (event: ClipboardEvent) => {
+            if (!generateTabRef.current || pasteBlockedRef.current) return;
+            const files = imageFilesFromPaste(event.clipboardData);
+            const target = event.target instanceof Node ? event.target : null;
+            const catcher = pasteCatcherRef.current;
+            const onCatcher = Boolean(catcher && target && (target === catcher || catcher.contains(target)));
+            if (!files.length) {
+                if (pasteArmedRef.current && onCatcher) {
+                    pasteArmedRef.current = false;
+                    message.error(i18n.t("imageWorkbench.clipboardEmpty"));
+                }
+                return;
+            }
+            const inComposer = target instanceof Element && Boolean(target.closest("[data-image-paste]"));
+            if (!inComposer && !pasteArmedRef.current && !onCatcher) return;
+            event.preventDefault();
+            pasteArmedRef.current = false;
+            if (catcher) catcher.textContent = "";
+            addPastedReferencesRef.current(files);
+        };
+        window.addEventListener("paste", onPaste, true);
+        return () => window.removeEventListener("paste", onPaste, true);
+    }, [message]);
     const [autoRunToken, setAutoRunToken] = useState(0);
     const [searchParams, setSearchParams] = useSearchParams();
     const activeWorkbenchTab = searchParams.get("tab") === "templates" ? "templates" : "generate";
@@ -205,7 +257,7 @@ export default function ImagePage() {
         return ()=>{ flightsRef.current.forEach(flight => flight.controller.abort()); flightsRef.current.clear(); };
     }, [currentSession]);
 
-    const addReferences=async(files?:FileList|null)=>{
+    const addReferences=async(files?:FileList|File[]|null)=>{
         const selected=Array.from(files || []).filter(file=>file.type.startsWith("image/"));
         if(!selected.length) return;
         const identity=useUserStore.getState().user?.sessionId;
@@ -225,31 +277,34 @@ export default function ImagePage() {
         }
     };
 
+    const armImagePaste = () => {
+        pasteArmedRef.current = true;
+        window.setTimeout(() => pasteCatcherRef.current?.focus(), 0);
+        message.info({ key: "image-clipboard", content: t("imageWorkbench.clipboardPaste", { shortcut: pasteShortcut }) });
+    };
     const addReferencesFromClipboard = async () => {
         try {
             const items = await navigator.clipboard.read();
             const blobs = await Promise.all(items.flatMap((item) => item.types.filter((type) => type.startsWith("image/")).map((type) => item.getType(type))));
-            if (!blobs.length) {
-                message.error(t("imageWorkbench.clipboardEmpty"));
+            if (blobs.length) {
+                beginAddingReferences();
+                try {
+                    const nextReferences = await Promise.all(
+                        blobs.map(async (blob, index) => {
+                            const image = await uploadImage(blob);
+                            await addImageToAssets(image, { title: `粘贴图片 ${index + 1}`, origin: "upload", source: "图片创作" });
+                            return { id: nanoid(), name: `clipboard-${index + 1}.png`, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
+                        }),
+                    );
+                    setReferences((value) => [...value, ...nextReferences]);
+                    message.success(t("imageWorkbench.clipboardAdded", { count: nextReferences.length }));
+                } finally {
+                    endAddingReferences();
+                }
                 return;
             }
-            beginAddingReferences();
-            try {
-                const nextReferences = await Promise.all(
-                    blobs.map(async (blob, index) => {
-                        const image = await uploadImage(blob);
-                        await addImageToAssets(image, { title: `粘贴图片 ${index + 1}`, origin: "upload", source: "图片创作" });
-                        return { id: nanoid(), name: `clipboard-${index + 1}.png`, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
-                    }),
-                );
-                setReferences((value) => [...value, ...nextReferences]);
-                message.success(t("imageWorkbench.clipboardAdded", { count: nextReferences.length }));
-            } finally {
-                endAddingReferences();
-            }
-        } catch(error) {
-            message.error(error instanceof Error ? error.message : t("imageWorkbench.clipboardEmpty"));
-        }
+        } catch { /* 按钮读不到图片时，改等用户粘贴 */ }
+        armImagePaste();
     };
 
     const generate = async (templateJob?: TemplateGeneration) => {
@@ -272,6 +327,15 @@ export default function ImagePage() {
         const snapshot: GenerationSnapshot | null = templateJob ? { text, config: { ...effectiveConfig, model, count: "1" }, references: templateJob.references, template: templateJob.compiled } : buildRequestSnapshot();
         if (!snapshot) {
             if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", error: t("imageWorkbench.invalidParams") });
+            return;
+        }
+
+        try {
+            if (imageRunsOnServer(snapshot.config)) openAIImageFields(snapshot.config);
+        } catch (error) {
+            const text = error instanceof Error ? error.message : t("imageWorkbench.invalidParams");
+            message.error({ content: text, duration: 2.5 });
+            if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", error: text });
             return;
         }
 
@@ -343,13 +407,13 @@ export default function ImagePage() {
     }, [autoRunToken]);
 
     const downloadImage = (image: GeneratedImage, index: number) => {
-        saveAs(image.dataUrl, `image-${index + 1}.png`);
+        saveAs(image.dataUrl, `image-${index + 1}.${imageExtension(image.mimeType)}`);
     };
 
     const addResultToReferences = async (image: GeneratedImage, index: number) => {
         const stored = await uploadImage(image.dataUrl);
         setActiveWorkbenchTab("generate");
-        setReferences((value) => [...value, { id: nanoid(), name: `result-${index + 1}.png`, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey }]);
+        setReferences((value) => [...value, { id: nanoid(), name: `result-${index + 1}.${imageExtension(stored.mimeType)}`, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey }]);
         message.success(t("imageWorkbench.addedReference"));
     };
 
@@ -722,6 +786,9 @@ export default function ImagePage() {
     });
 
     const screenBusy = running && !detached;
+    pasteBlockedRef.current = screenBusy;
+    generateTabRef.current = activeWorkbenchTab === "generate";
+    addPastedReferencesRef.current = (files) => { void addReferences(files); };
     const openReferenceMenuFrom = (event: { clientX: number; clientY: number; currentTarget: HTMLElement }) => {
         if (screenBusy || addingReferences) return;
         openReferenceMenu(event.clientX, event.clientY);
@@ -767,7 +834,7 @@ export default function ImagePage() {
                             >
                                 <GenerationSettings disabled={screenBusy} />
                             </SceneTemplatePanel>
-                        ) : <div className="space-y-5">
+                        ) : <div data-image-paste className="space-y-5">
                             <div>
                                 <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
                                     <span className="text-sm font-medium leading-5">{t("workbench.prompt")}</span>
@@ -833,9 +900,13 @@ export default function ImagePage() {
             </main>
             </div>
             <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden" onChange={(event) => { void addReferences(event.target.files); event.target.value = ""; }} />
+            <div ref={pasteCatcherRef} contentEditable suppressContentEditableWarning tabIndex={-1} aria-hidden="true" className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0" />
             <AssetPickerModal imageOnly open={assetPickerOpen} onClose={()=>setAssetPickerOpen(false)} onInsert={asset=>{
                 if(asset.kind!=="image") {message.warning("请选择图片资产");return;}
-                setReferences(value=>[...value,{id:nanoid(),name:asset.title,type:"image/png",dataUrl:asset.dataUrl,storageKey:asset.storageKey}]);setAssetPickerOpen(false);
+                const src = asset.dataUrl || (asset.storageKey ? `/api/workspace/media/${asset.storageKey}/content` : "");
+                if(!src) {message.warning("这张图片还不能使用");return;}
+                setReferences(value=>value.some(item=>(asset.storageKey && item.storageKey===asset.storageKey) || item.dataUrl===src) ? value : [...value,{id:nanoid(),name:asset.title,type:"image/png",dataUrl:src,storageKey:asset.storageKey}]);
+                setAssetPickerOpen(false);
             }} />
             {referencePreview !== null && <ImageLightbox variant="light" images={references.map(item => ({ id: item.id, src: item.dataUrl || (item.storageKey ? `/api/workspace/media/${item.storageKey}/content` : ""), alt: item.name, filename: item.name || "reference.png" }))} index={referencePreview} onIndex={setReferencePreview} onClose={() => setReferencePreview(null)} />}
             {galleryIndex !== null && <ImageLightbox images={results.flatMap((result, index) => result.status === "success" && result.image ? [{ id: result.image.id, src: result.image.dataUrl, alt: t("imageWorkbench.resultAlt", { count: index + 1 }), filename: `image-${index + 1}.${(result.image.mimeType || "image/png").split("/")[1] || "png"}`, asset: { key: `image-result:${result.image.id}`, title: t("imageWorkbench.resultTitle", { count: index + 1 }), source: "图片创作", url: result.image.dataUrl, storageKey: result.image.storageKey, width: result.image.width, height: result.image.height, bytes: result.image.bytes, mimeType: result.image.mimeType || "image/png", metadata: result.image.generation } }] : [])} index={galleryIndex} onIndex={setGalleryIndex} onClose={() => setGalleryIndex(null)} />}
@@ -843,6 +914,13 @@ export default function ImagePage() {
     );
 }
 
+
+function imageExtension(mime?: string) {
+    if (mime?.includes("jpeg")) return "jpg";
+    if (mime?.includes("webp")) return "webp";
+    if (mime?.includes("gif")) return "gif";
+    return "png";
+}
 
 function ResultImageCard({
     image,

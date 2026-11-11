@@ -32,6 +32,11 @@ export async function creativeRequest<T>(owner: string, path: string, method = "
 }
 export const creativeAssetUrl = (owner: string, threadId: string, id: string, edge?: 96 | 640) => `/api/agent/threads/${encodeURIComponent(threadId)}/assets/${encodeURIComponent(id)}?owner=${encodeURIComponent(owner)}${edge ? `&edge=${edge}` : ""}`;
 
+export async function copyCreativeAsset(owner: string, threadId: string, storageKey: string, title?: string) {
+    const data = await creativeRequest<{ asset: CreativeReference }>(owner, `threads/${encodeURIComponent(threadId)}/assets`, "POST", { storageKey, ...(title ? { title } : {}) });
+    return data.asset;
+}
+
 export async function uploadCreativeAsset(owner: string, threadId: string, file: File) {
     checkMediaSize(file,"image");
     const body = new FormData(); body.append("file", file);

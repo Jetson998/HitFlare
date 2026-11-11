@@ -2,10 +2,26 @@ import {readImageForm} from "../media-upload.mjs";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { fileTypeFromBuffer } from "file-type";
+
 import { imageSize } from "image-size";
 import { z } from "zod";
 import { providerFailure } from "../call-metadata.mjs";
 import { InputError } from "../catalog.mjs";
+
+const REVERSE_PROMPT_GIF_NOTICE = "反推框架适配中，预计 1130 上线";
+function isGifBuffer(bytes) {
+    const head = bytes.subarray(0, 6).toString("ascii");
+    return head === "GIF87a" || head === "GIF89a";
+}
+function isStaticImageBuffer(bytes) {
+    if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return true;
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true;
+    return bytes.length >= 12 && bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP";
+}
+function assertNotReversePromptGif(bytes, mime = "") {
+    if (isStaticImageBuffer(bytes)) return;
+    if (isGifBuffer(bytes) || mime === "image/gif") throw new InputError(REVERSE_PROMPT_GIF_NOTICE);
+}
 import { requireAuthenticated, sameOrigin } from "../auth.mjs";
 import { createReversePromptStore, DIAGNOSTICS_VERSION } from "./storage.mjs";
 import { createModelIdentity, createReversePromptModel, makeAnalysis, makePrompt, parseObservation, promptIssues, ReversePromptModelError, validateProviderUrl } from "./model.mjs";
@@ -194,8 +210,9 @@ export async function createReversePromptService({ dataDir, auth, workspace, mod
                 try {input=parseRequest(JSON.parse(String(fields.get("request"))));} catch(error) {if(error instanceof InputError) throw error;throw new InputError("请求配置格式无效");}
                 if(!file?.bytes) throw new InputError("请选择参考图片");
                 const bytes=file.bytes;
+                assertNotReversePromptGif(bytes, file.mimeType);
                 const format = await fileTypeFromBuffer(bytes);
-                if (!format || !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(format.mime)) throw new InputError("请上传 PNG、JPEG、WebP 或 GIF 图片");
+                if (!format || !["image/png", "image/jpeg", "image/webp"].includes(format.mime)) throw new InputError("请上传 PNG、JPEG 或 WebP 图片");
                 let size;
                 try { size = imageSize(bytes); } catch { throw new InputError("无法读取图片尺寸"); }
                 if (!size.width || !size.height) throw new InputError("图片尺寸无效");
@@ -238,7 +255,9 @@ export async function createReversePromptService({ dataDir, auth, workspace, mod
                 const existing = store.byRequestId(user.id, input.requestId);
                 if (existing && existing.retryOf !== id) throw new InputError("请求标识已用于其他任务", 409);
                 if (!["failed", "stopped", "interrupted"].includes(task.status)) throw new InputError("当前任务不能重试", 409);
-                return json(res, 202, start(user.id, input, { imageBytes: store.image(user.id, id).bytes, imageName: task.source.name, imageMime: task.source.mimeType, imageHash: task.source.contentHash, imageWidth: task.source.width, imageHeight: task.source.height }, id));
+                const previous = store.image(user.id, id);
+                assertNotReversePromptGif(previous.bytes, previous.mime);
+                return json(res, 202, start(user.id, input, { imageBytes: previous.bytes, imageName: task.source.name, imageMime: task.source.mimeType, imageHash: task.source.contentHash, imageWidth: task.source.width, imageHeight: task.source.height }, id));
             }
             throw new InputError("请求方法不支持", 405);
         },

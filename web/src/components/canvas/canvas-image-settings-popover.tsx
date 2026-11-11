@@ -117,7 +117,7 @@ function ImageSettingsPortal({
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
-            <ImageSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} tone="plain" className="space-y-4" />
+            <ImageSettingsPanel config={config} showOutputFormat={false} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} tone="plain" className="space-y-4" />
         </div>,
         document.body,
     );

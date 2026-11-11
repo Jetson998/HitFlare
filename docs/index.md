@@ -37,6 +37,7 @@
 - [HitFlare 窄屏适配需求](hitflare/NARROW_SCREEN_IMPLEMENTATION_PLAN.md)
 - [HitFlare 多租户多用户、数据隔离与权限方案](hitflare/MULTI_TENANT_USER_DATA_ISOLATION_PLAN.md)
 - [HitFlare 反推提示词功能方案](hitflare/REVERSE_PROMPT_FEATURE_PLAN.md)
+- [HitFlare Image 2.6 GIF 兼容与参数冲突方案](hitflare/IMAGE_2_6_GIF_COMPATIBILITY_PLAN.md)
 - [HitFlare 视觉拆解与反推提示词升级方案（图片优先）](hitflare/VISUAL_ANALYSIS_AND_REVERSE_PROMPT_UPGRADE_PLAN.md)
 - [Image visual analysis frontend integration](hitflare/VISUAL_ANALYSIS_FRONTEND_INTEGRATION.md)
 - [反推首轮耗时与结构校验修复方案（诊断依据，含流程图）](hitflare/REVERSE_PROMPT_LATENCY_OPTIMIZATION_PLAN.md)

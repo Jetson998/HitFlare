@@ -62,6 +62,15 @@ test("HTTP/SSE disconnect preserves a paid job, deduplicates creation, keeps dra
     }
     function form(requestId) { const value = new FormData(); value.append("image", new Blob([png], { type: "image/png" }), "参考图.png"); value.append("request", JSON.stringify({requestId,config:{channelId:"channel",model:config.model}})); return value; }
     assert.equal((await fetch(`${base}/api/reverse-prompt/tasks`)).status, 401);
+    for (const [bytes, mime] of [[Buffer.from("GIF87a000000"), "application/octet-stream"], [Buffer.from("GIF89a000000"), "application/octet-stream"], [Buffer.from("unrecognised image bytes"), "image/gif"]]) {
+        const upload = form(randomUUID());
+        upload.set("image", new Blob([bytes], { type: mime }), "animation.gif");
+        const rejected = await api("tasks", "POST", upload);
+        assert.equal(rejected.status, 400);
+        assert.equal(rejected.body.error, "反推框架适配中，预计 1130 上线");
+    }
+    assert.equal((await api("tasks")).body.tasks.length, 0);
+    assert.equal(calls.length, 0);
     const invalid = await fetch(`${base}/api/reverse-prompt/tasks`, { method: "POST", headers: { cookie: "A", "x-hitflare-user": "B" }, body: form(randomUUID()) });
     assert.equal(invalid.status, 403);
     const requestId = randomUUID();
@@ -168,6 +177,9 @@ test("HTTP/SSE disconnect preserves a paid job, deduplicates creation, keeps dra
     assert.equal(latePreview.observationPreview.promptText, "停止前最后一段草稿");
     assert.equal(calls[5].refineCount, 0);
     assert.equal((await readFile(join(dataDir, "hitflare-reverse-prompt.sqlite"))).includes(Buffer.from(config.apiKey)), false);
+    const disguised = form(randomUUID());
+    disguised.set("image", new Blob([png], { type: "image/gif" }), "png-named.gif");
+    assert.equal((await api("tasks", "POST", disguised)).status, 202);
 });
 
 test("Gemini transport excludes thoughts, sends the image once and requires a successful finish", async t => {

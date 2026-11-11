@@ -5,6 +5,8 @@ description: Planned follow-up work
 
 # TODO
 
+- 继续定位真实渠道的 `gpt-image-2.6-flare` 参考图 GIF 编辑拒绝：此前 `1024×1024`、7 帧、120ms、低质量在 `image[]` 修正后仍返回 HTTP 400；用户授权补测的同参数 1024 请求连续三次均为 HTTP 503（`upstream_unavailable`），本批未复现 400，也未取得该尺寸成功样本。同渠道、同参考图、同提示词的 `512×512` 编辑成功，sharp 与 Pillow 均确认实际 7 帧、每帧 120ms，已证明显式帧参数在该成功用例生效。需渠道方按请求 ID 查明 1024 失败及此前 400 的内部原因；不能推断两类错误具有相同根因。新证据见 `outputs/gif-flare-frame-probe-20261111-2IrBen/`，此前证据见 `outputs/gif-browser-live-2026-11-11/`，不自动重试付费请求。
+- 继续核实 GIF 的官方总请求像素预算：现有 `宽×高×有效帧数 ≤ 8294400` 暂保留为已确认的产品规则，官方 GIF 专节未明确列出这一数值。不得把该累计上限或 1024 请求失败直接写成已证实的官方 GIF 限制；文案继续使用「总像素超限（已超过 8,294,400），请调整尺寸或帧数」。
 - 用户已反馈反推服务版本部署并运行成功；仍待本地与真实渠道验收页面收尾、阶段文案和长文本体验，并继续用同图、同模型、同渠道、`auto` 配置评估首字等待与正文输出耗时。不自动重试付费调用。
 - 按 [视觉拆解与反推提示词升级方案](../../../hitflare/VISUAL_ANALYSIS_AND_REVERSE_PROMPT_UPGRADE_PLAN.md) 继续后续视频、可复用风格模板、创意延展及结果对比；图片两轮反推与首轮渐进核心链路已验收，专项边界检查见 Pending Tests。
 - 服务化 P1 已人工通过，P5 以自动化结果验收；P2/P3/P4/P6 已开发、自测并移入 Pending Tests 待人工验收。灰度包 `gray-20261023-serviceization` 已上线，当前需验本人配置/资产隔离、画布保存后刷新，以及配置真实渠道后仅一张图片的刷新持续执行；不把灰度上线记为正式发布或人工通过。见 [灰度部署记录](../../../hitflare/GRAY_RELEASE_20261023.md)、[P6 集中验收包](../../../hitflare/SERVICEIZATION_P6_ACCEPTANCE.md) 和 [阶段成果与验收记录](../../../hitflare/SERVICEIZATION_STAGE_HISTORY.md)。

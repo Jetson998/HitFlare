@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 import { Alert, App, Button, Input, Spin, Tooltip } from "antd";
 import { ArrowLeft, ArrowUp, BotMessageSquare, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, History, Plus, RefreshCw, RotateCcw, Search, Square, X } from "lucide-react";
 import { ImageSettingsPanel, imageQualityLabel, imageQualityOptionsForModel } from "@/components/image-settings-panel";
+import { isImage26Model } from "@/lib/image-output";
 import { SettingsDialog } from "@/components/settings-dialog";
 import { ModelPicker } from "@/components/model-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -10,7 +11,7 @@ import { cancelGeneration } from "@/services/api/generations";
 import { useCreativeAgentStore } from "@/stores/use-creative-agent-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { modelCapabilityOf, modelOptionName, resolveModelSelection, useConfigStore } from "@/stores/use-config-store";
+import { imageRunsOnServer, modelCapabilityOf, modelOptionName, resolveModelSelection, useConfigStore } from "@/stores/use-config-store";
 import type { CreativeMessage } from "@/services/api/creative-agent";
 import { CreativePlanCard, CreativePlanReader, PlanImages, creativeTextProps, type CreativePlanItem } from "./creative-plan-card";
 import { CreativeReferences } from "./creative-references";
@@ -191,7 +192,7 @@ function CreativeAgentContent({ embedded = false }: { embedded?: boolean }) {
                 </button>)}
                 {!historyThreads.some(item => `${item.title} ${item.preview}`.includes(keyword)) && <p className="py-12 text-center text-sm text-muted-foreground">{keyword ? "没有匹配的会话" : "暂无会话"}</p>}
             </div>
-        </> : openingId === activeId && !thread ? <div className="grid flex-1 place-items-center text-sm text-[#6B7280]" role="status">加载中</div> : !thread ? <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6"><BotMessageSquare className="size-8 text-muted-foreground" /><p className="text-sm">这次想创作什么？</p><Button icon={<Plus className="size-4" />} onClick={() => void newThread()} loading={working}>新建会话</Button></div> : <>
+        </> : openingId && openingId === activeId && !thread ? <div className="grid flex-1 place-items-center text-sm text-[#6B7280]" role="status">加载中</div> : !thread ? <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6"><BotMessageSquare className="size-8 text-muted-foreground" /><p className="text-sm">这次想创作什么？</p><Button icon={<Plus className="size-4" />} onClick={() => void newThread()} loading={working}>新建会话</Button></div> : <>
             <div className="relative flex min-h-0 flex-1 flex-col">
             <div className={reading ? "hidden" : "relative min-h-0 flex-1"}>
                 <div ref={scroll} className={`h-full overflow-y-auto ${embedded ? `${pad} pt-16` : "p-4"}`} style={embedded && !reading ? { paddingBottom: footerHeight + 16 } : undefined} onScroll={() => { const el = scroll.current; if (!el) return; const gap = el.scrollHeight - el.scrollTop - el.clientHeight; if (gap < 48) { follow.current = true; lastTop.current = el.scrollTop; setShowLatest(false); return; } if (el.scrollTop < lastTop.current - 8) { follow.current = false; setShowLatest(true); } lastTop.current = el.scrollTop; }}>
@@ -394,6 +395,7 @@ function RunningBars() {
 function shortModelName(model: string) { return model.trim().replace(/^(?:claude|gpt)-/i, ""); }
 
 function ImageParamsButton({ compact = false }: { compact?: boolean }) {
+    const { message } = App.useApp();
     const config = useConfigStore(state => state.config);
     const updateConfig = useConfigStore(state => state.updateConfig);
     const openConfigDialog = useConfigStore(state => state.openConfigDialog);
@@ -405,7 +407,9 @@ function ImageParamsButton({ compact = false }: { compact?: boolean }) {
     const scale = inferMediaScale(config.size);
     const ratio = inferMediaRatio(config.size);
     const count = Number(config.count) || 1;
+    const showOutputFormat = imageRunsOnServer(config, model);
     const summary = [name, imageQualityLabel(quality), scale, ratio, String(count)].filter(Boolean).join(" · ");
+    const notify = (messages: string[]) => messages.forEach((content, index) => window.setTimeout(() => message.open({ type: "info", content, duration: 2.5 }), index * 60));
     const pickerClass = "!h-9 !rounded-full !border-[#E6E8EE] !bg-white !px-3 !text-[13px] !shadow-none dark:!border-stone-700 dark:!bg-stone-950";
     return <>
         {compact ? <button type="button" className="flex size-8 shrink-0 items-center justify-center rounded-full border border-[#E6E8EE] bg-white text-[13px] leading-5 text-[#111827] hover:bg-[#F7F8FA] @min-[640px]/composer:h-9 @min-[640px]/composer:w-auto @min-[640px]/composer:max-w-[420px] @min-[640px]/composer:justify-start @min-[640px]/composer:gap-1.5 @min-[640px]/composer:px-2.5 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100 dark:hover:bg-white/10" aria-label={`模型参数：${summary}`} title={summary} aria-expanded={open} onClick={() => setOpen(true)}><span className="size-3.5 shrink-0 rounded-full bg-[conic-gradient(#F97316,#7C3AED,#22C55E,#F97316)]" /><span className="hidden min-w-0 truncate text-left @min-[640px]/composer:block">{summary}</span><ChevronUp className="hidden size-3.5 shrink-0 text-[#6B7280] @min-[640px]/composer:block" /></button> : <button type="button" className="flex h-8 w-max items-center gap-1 rounded-md px-1.5 text-xs text-[#6B7280] hover:bg-[#F3F4F6] dark:text-stone-300 dark:hover:bg-white/10" aria-label={`模型参数：${summary}`} title={summary} aria-expanded={open} onClick={() => setOpen(true)}><span className="whitespace-nowrap text-[#111827] dark:text-stone-100">{summary}</span><ChevronUp className="size-3 shrink-0" /></button>}
@@ -417,9 +421,9 @@ function ImageParamsButton({ compact = false }: { compact?: boolean }) {
                 </div>
                 <div className="space-y-2">
                     <div className="text-[13px] font-medium leading-5 text-[#6B7280]">图像模型</div>
-                    <ModelPicker className={pickerClass} config={config} value={model} capability="image" fullWidth onChange={value => { updateConfig("imageModel", value); if (!imageQualityOptionsForModel(value).some(item => item.value === config.quality)) updateConfig("quality", "auto"); }} onMissingConfig={() => openConfigDialog(false, "channels")} />
+                    <ModelPicker className={pickerClass} config={config} value={model} capability="image" fullWidth onChange={value => { updateConfig("imageModel", value); if (!imageQualityOptionsForModel(value).some(item => item.value === config.quality)) updateConfig("quality", "auto"); if (isImage26Model(model) && !isImage26Model(value) && config.outputFormat === "gif") { updateConfig("outputFormat", "png"); notify(["官方 GIF 只支持 Image 2.6，已改回 PNG"]); } }} onMissingConfig={() => openConfigDialog(false, "channels")} />
                 </div>
-                <ImageSettingsPanel config={config} qualityModel={model} theme={theme} tone="plain" showTitle={false} maxCount={10} onConfigChange={(key, value) => updateConfig(key, value)} className="space-y-4" />
+                <ImageSettingsPanel config={config} qualityModel={model} showOutputFormat={showOutputFormat} theme={theme} tone="plain" showTitle={false} maxCount={10} onConfigChange={(key, value) => updateConfig(key, value)} onNotice={notify} className="space-y-4" />
             </div>
         </SettingsDialog>
     </>;

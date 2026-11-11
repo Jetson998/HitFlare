@@ -19,7 +19,7 @@ type Props = {
 export function AssetPickerModal({ open, imageOnly = false, onInsert, onClose }: Props) {
     const { t } = useTranslation();
     const [preview, setPreview] = useState<Asset | null>(null);
-    useEffect(() => { if (!open) setPreview(null); }, [open]);
+    useEffect(() => { if (!open) { setPreview(null); return; } void useAssetStore.getState().load().catch(() => {}); }, [open]);
     const previewSrc = preview?.kind === "image" ? preview.data.dataUrl || preview.coverUrl : "";
     return (
         <>

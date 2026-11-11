@@ -22,7 +22,7 @@ export async function generationRequest<T>(path:string,method="GET",body?:unknow
 export function assertGenerationSession(identity:string) {if(useUserStore.getState().user?.sessionId!==identity) throw new WorkspaceApiError("登录账号已改变，请重新操作",403);}
 export async function createGeneration(kind:"image"|"video",config:AiConfig,prompt:string,references:ReferenceImage[],requestedCount:number) {
     const model=config.model || (kind==="image"?config.imageModel:config.videoModel),channel=resolveModelChannel(config,model);
-    const fields=["model","imageModel","videoModel","quality","size","count","background","vquality","videoSeconds","videoGenerateAudio","videoWatermark","videoMode","systemPrompt","reasoningEffort"] as const;
+    const fields=["model","imageModel","videoModel","quality","size","count","background","outputFormat","frameCount","frameDurationMs","vquality","videoSeconds","videoGenerateAudio","videoWatermark","videoMode","systemPrompt","reasoningEffort"] as const;
     const params=Object.fromEntries(fields.map(key=>[key,config[key]]));
     return (await generationRequest<{task:GenerationTask}>("","POST",{clientRequestId:crypto.randomUUID(),kind,channelId:channel.id,model:modelOptionName(model),prompt,requestedCount,params,references:references.map(({id,name,type,storageKey})=>({id,name,type,storageKey}))})).task;
 }
@@ -42,7 +42,7 @@ export function generationCallError(call: GenerationCall) {
 }
 export const deleteGeneration=(id:string)=>generationRequest(`/${id}`,"DELETE");
 export const cancelGeneration=(id:string)=>generationRequest(`/${id}/cancel`,"POST",{});
-export const dispatchServerImage=(taskId:string,input:{slotIndex:number;retryOfCallId?:string;size?:string;quality?:string;background?:string},identity=sessionIdentity())=>generationRequest<{call:GenerationCall;reused:boolean}>(`/${taskId}/dispatch`,"POST",input,identity);
+export const dispatchServerImage=(taskId:string,input:{slotIndex:number;retryOfCallId?:string;size?:string;quality?:string;background?:string;outputFormat?:string;frameCount?:string;frameDurationMs?:string},identity=sessionIdentity())=>generationRequest<{call:GenerationCall;reused:boolean}>(`/${taskId}/dispatch`,"POST",input,identity);
 function pauseGeneration(ms:number,signal?:AbortSignal){return new Promise<void>((resolve,reject)=>{const timer=setTimeout(resolve,ms);if(!signal)return;const abort=()=>{clearTimeout(timer);reject(new DOMException("已取消","AbortError"));};if(signal.aborted)abort();else signal.addEventListener("abort",abort,{once:true});});}
 export async function waitServerImage(taskId:string,slotIndex:number,identity:string,signal?:AbortSignal){
     for(;;){

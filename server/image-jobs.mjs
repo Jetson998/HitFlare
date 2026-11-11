@@ -7,6 +7,36 @@ import {InputError} from "./catalog.mjs";
 import {readProviderFailure, safeUsage} from "./call-metadata.mjs";
 
 const QUALITIES = new Set(["low", "medium", "high", "standard", "hd", "xhigh", "max"]);
+
+const OUTPUT_FORMATS = new Set(["png", "jpeg", "webp", "gif"]);
+function isImage26(model) {
+    const name = String(model || "").trim().toLowerCase();
+    return name === "gpt-image-2.6-flare" || name === "gpt-image-2.6-sunburst";
+}
+function integerField(value) {
+    if (value == null || value === "") return undefined;
+    if (!/^\d+$/.test(String(value))) throw new InputError("图片帧参数无效", 400);
+    return Number(value);
+}
+export function imageOutputRequest(model, input = {}) {
+    const requested = input.outputFormat || "png";
+    if (!OUTPUT_FORMATS.has(requested)) throw new InputError("图片输出格式无效", 400);
+    if (requested === "gif" && !isImage26(model)) throw new InputError("官方 GIF 只支持 Image 2.6", 400);
+    const format = requested === "gif" ? "gif" : requested;
+    if (format === "gif" && input.background) throw new InputError("官方 GIF 不能使用透明背景", 400);
+    if (format !== "gif" && (input.frameCount || input.frameDurationMs)) throw new InputError("帧参数仅用于 GIF", 400);
+    let frameCount, frameDuration;
+    if (format === "gif") {
+        frameCount = integerField(input.frameCount);
+        frameDuration = integerField(input.frameDurationMs);
+        if (frameCount != null && (frameCount < 2 || frameCount > 16)) throw new InputError("GIF 帧数须为 2–16", 400);
+        if (frameDuration != null && (frameDuration < 20 || frameDuration > 2000 || frameDuration % 10 !== 0)) throw new InputError("GIF 每帧时长须为 20–2000 且是 10 的毫秒倍数", 400);
+        if (frameCount === 9) frameCount = undefined;
+        if (frameDuration === 200) frameDuration = undefined;
+    }
+    if (input.size) validateSize(input.size, format, format === "gif" ? frameCount ?? 9 : 1);
+    return {format, frameCount, frameDuration, background: format === "png" && input.background === "transparent" ? "transparent" : undefined};
+}
 const LIMITS = {step: 16, minPixels: 655360, maxPixels: 8294400, maxEdge: 3840, maxRatio: 3};
 
 function providerUrl(baseUrl, path) {
@@ -14,15 +44,16 @@ function providerUrl(baseUrl, path) {
     const api = normalized.toLowerCase().endsWith("/v1") ? normalized : `${normalized}/v1`;
     return `${api}${path}`;
 }
-function validSize(value) {
+function validateSize(value, format, frames) {
     const match = /^(\d+)x(\d+)$/i.exec(value || "");
-    if (!match) return false;
+    if (!match) throw new InputError("图片尺寸无效", 400);
     const width = Number(match[1]), height = Number(match[2]);
-    if (!width || !height || width % LIMITS.step || height % LIMITS.step) return false;
-    if (Math.max(width, height) > LIMITS.maxEdge) return false;
-    if (Math.max(width, height) / Math.min(width, height) > LIMITS.maxRatio) return false;
+    if (!width || !height || width % LIMITS.step || height % LIMITS.step) throw new InputError("图片尺寸无效", 400);
+    if (Math.max(width, height) > LIMITS.maxEdge) throw new InputError("图像尺寸最长边不能超过 3840px，请调整尺寸", 400);
+    if (Math.max(width, height) / Math.min(width, height) > LIMITS.maxRatio) throw new InputError("图像宽高比不能超过 3:1，请调整尺寸", 400);
     const pixels = width * height;
-    return pixels >= LIMITS.minPixels && pixels <= LIMITS.maxPixels;
+    if (format !== "gif" && pixels < LIMITS.minPixels) throw new InputError("图像总像素不能小于 655,360，请调整尺寸", 400);
+    if (pixels * frames > LIMITS.maxPixels) throw new InputError("总像素超限（已超过 8,294,400），请调整尺寸或帧数", 400);
 }
 function promptText(task) {
     const text = task.prompt.trim();
@@ -32,7 +63,7 @@ function promptText(task) {
 }
 function imageSources(payload) {
     const list = payload.data || payload.images || payload.results || [];
-    return list.map(item => item?.b64_json ? {b64: item.b64_json} : item?.url ? {url: item.url} : null).filter(Boolean);
+    return list.map(item => item?.url ? {url: item.url} : item?.b64_json ? {b64: item.b64_json} : null).filter(Boolean);
 }
 
 export function createImageJobs({store, workspace, auth, fetchImpl}) {
@@ -51,9 +82,9 @@ export function createImageJobs({store, workspace, auth, fetchImpl}) {
         job.controller.abort();
     }
     function dispatch(owner, taskId, input) {
-        if (input.size && !validSize(input.size)) throw new InputError("图片尺寸无效", 400);
         if (input.quality && !QUALITIES.has(input.quality)) throw new InputError("图片质量无效", 400);
         const task = store.detail(owner, taskId);
+        imageOutputRequest(task.model, input);
         if (task.kind !== "image") throw new InputError("仅图片生成由服务器持有上游连接", 400);
         const channel = workspace.listChannels(owner).find(item => item.id === task.channelId);
         const selected = channel?.models.find(model => model.name === task.model);
@@ -79,7 +110,8 @@ export function createImageJobs({store, workspace, auth, fetchImpl}) {
         const config = workspace.modelConfig(job.owner, task.channelId, task.model, "image");
         const secrets = [config.apiKey, task.prompt, task.params.systemPrompt].filter(Boolean);
         const prompt = promptText(task);
-        const fields = {model: config.model, prompt, n: 1, output_format: "png", ...(job.input.quality ? {quality: job.input.quality} : {}), ...(job.input.size ? {size: job.input.size} : {}), ...(job.input.background ? {background: job.input.background} : {})};
+        const output = imageOutputRequest(config.model, job.input);
+        const fields = {model: config.model, prompt, n: 1, output_format: output.format, ...(job.input.quality ? {quality: job.input.quality} : {}), ...(job.input.size ? {size: job.input.size} : {}), ...(output.background ? {background: output.background} : {}), ...(output.frameCount != null ? {frame_count: output.frameCount} : {}), ...(output.frameDuration != null ? {frame_duration_ms: output.frameDuration} : {})};
         let response;
         try {
             if (job.controller.signal.aborted) return;
@@ -91,7 +123,7 @@ export function createImageJobs({store, workspace, auth, fetchImpl}) {
                     const row = workspace.media(job.owner, ref.storageKey);
                     return {bytes: await readFile(row.path, {signal: job.controller.signal}), type: row.mime, name: ref.name || `image${index + 1}.png`};
                 }));
-                const field = files.length > 1 ? "image[]" : "image";
+                const field = files.length > 1 || isImage26(config.model) ? "image[]" : "image";
                 for (const file of files) form.append(field, new Blob([file.bytes], {type: file.type}), file.name);
                 response = await fetchProvider(providerUrl(config.baseUrl, "/images/edits"), {method: "POST", redirect: "error", headers: {Authorization: `Bearer ${config.apiKey}`}, body: form, signal: job.controller.signal});
             } else {
@@ -143,5 +175,5 @@ export function createImageJobs({store, workspace, auth, fetchImpl}) {
         await Promise.allSettled(pending.map(job => job.promise));
         await transport?.close();
     }
-    return {dispatch, abort, close};
+    return {dispatch, abort, close, prepare: (_owner, model, input) => imageOutputRequest(model, input)};
 }

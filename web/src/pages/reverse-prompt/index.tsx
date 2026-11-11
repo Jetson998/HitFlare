@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { App } from "antd";
 import { ChevronDown, ChevronLeft, ChevronUp, Copy, ImagePlus, LoaderCircle, ScanSearch, Settings2, Sparkles, Square, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { isReversePromptGif, REVERSE_PROMPT_GIF_NOTICE } from "@/lib/image-output";
 
 import { GenerationHistoryPanel } from "@/components/generation-history-panel";
 import { ImageLightbox } from "@/components/image-lightbox";
@@ -239,6 +240,10 @@ export default function ReversePromptPage() {
 
     useEffect(() => {
         if (!storageError && !storeError) return;
+        if (storeError === REVERSE_PROMPT_GIF_NOTICE) {
+            message.open({ type: "info", content: REVERSE_PROMPT_GIF_NOTICE, duration: 2.5 });
+            return;
+        }
         message.error({ key: "reverse-prompt-error", content: storeError || t("reversePrompt.storageFailed") });
     }, [message, storageError, storeError, t]);
 
@@ -272,6 +277,11 @@ export default function ReversePromptPage() {
     const processFile = useCallback(
         async (file: File) => {
             if (!isHydrated || uploadRef.current || inputLocked) return;
+            const header = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+            if (isReversePromptGif(header, file.type)) {
+                message.open({ type: "info", content: REVERSE_PROMPT_GIF_NOTICE, duration: 2.5 });
+                return;
+            }
             if (!file.type.startsWith("image/")) {
                 message.error(t("reversePrompt.imageOnly"));
                 return;
@@ -301,7 +311,7 @@ export default function ReversePromptPage() {
     const handleFiles = useCallback(
         (files: FileList | File[]) => {
             setReferenceMenu(null);
-            const file = Array.from(files).find((item) => item.type.startsWith("image/"));
+            const file = Array.from(files).find((item) => item.type.startsWith("image/") || item.type === "");
             if (file) void processFile(file);
             else message.error(t("reversePrompt.imageOnly"));
         },
