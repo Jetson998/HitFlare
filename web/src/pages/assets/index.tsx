@@ -16,7 +16,7 @@ import { useAssetStore, type Asset, type AssetKind, type ImageAsset } from "@/st
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 import type { ReferenceImage } from "@/types/image";
 import { exportAssets, readAssetPackage } from "./asset-transfer";
-import { sessionIdentity, assertWorkspaceSession } from "@/services/api/workspace";
+import { sessionIdentity, assertWorkspaceSession, workspaceRequest } from "@/services/api/workspace";
 import { mediaPreviewSrc } from "@/lib/media-preview";
 
 type AssetFormValues = {
@@ -43,6 +43,7 @@ export default function AssetsPage() {
     const assetInputRef = useRef<HTMLInputElement>(null);
     const assetError=useAssetStore(state=>state.error);
     const assets = useAssetStore((state) => state.assets);
+    const total = useAssetStore((state) => state.total);
     const addAsset = useAssetStore((state) => state.addAsset);
     const updateAsset = useAssetStore((state) => state.updateAsset);
     const removeAsset = useAssetStore((state) => state.removeAsset);
@@ -68,7 +69,12 @@ export default function AssetsPage() {
         observer.observe(node);
         return () => observer.disconnect();
     }, []);
-    const openAsset = (asset: Asset) => { if (pageNarrow && asset.kind === "image") setDirectImage(asset); else setPreviewAssetId(asset.id); };
+    const openAsset = async (asset: Asset) => {
+        const detail = await useAssetStore.getState().find(asset.id).catch(() => asset);
+        const next = detail || asset;
+        if (pageNarrow && next.kind === "image") setDirectImage(next);
+        else setPreviewAssetId(next.id);
+    };
     const [deletingAsset, setDeletingAsset] = useState<Asset | null>(null);
     const [formKind, setFormKind] = useState<AssetKind>("text");
     const [imageDraft, setImageDraft] = useState<ImageDraft>(null);
@@ -78,22 +84,7 @@ export default function AssetsPage() {
     const title = Form.useWatch("title", form) || "";
     const tags = Form.useWatch("tags", form) || [];
     const content = Form.useWatch("content", form) || "";
-    const validAssets = useMemo(() => assets.filter((asset) => ["text", "image", "video", "audio"].includes(asset.kind)), [assets]);
-
-    const filteredAssets = useMemo(() => {
-        const query = keyword.trim().toLowerCase();
-        return validAssets.filter((asset) => {
-            if (originFilter !== "all" && asset.origin !== originFilter) return false;
-            if (favoritesOnly && asset.metadata?.favorite !== true) return false;
-            if (!query) return true;
-            return assetSearchText(asset).includes(query);
-        }).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    }, [validAssets, keyword, originFilter, favoritesOnly]);
-
-    const visibleAssets = useMemo(() => {
-        const start = (page - 1) * pageSize;
-        return filteredAssets.slice(start, start + pageSize);
-    }, [filteredAssets, page, pageSize]);
+    const visibleAssets = assets;
 
     const timelineGroups = useMemo(() => {
         const groups = new Map<string, Asset[]>();
@@ -108,13 +99,10 @@ export default function AssetsPage() {
 
     const toggleFavorite = async (asset: Asset) => {
         const favorite = asset.metadata?.favorite !== true;
-        try {await updateAsset(asset.id, { metadata: { ...asset.metadata, favorite } });} catch(error) {message.error(error instanceof Error ? error.message : "收藏保存失败");}
+        try {await updateAsset(asset.id, { metadata: { favorite } });} catch(error) {message.error(error instanceof Error ? error.message : "收藏保存失败");}
     };
 
-    useEffect(() => {
-        const maxPage = Math.max(1, Math.ceil(filteredAssets.length / pageSize));
-        setPage((value) => Math.min(value, maxPage));
-    }, [filteredAssets.length, pageSize]);
+    useEffect(() => { void useAssetStore.getState().load({ page, pageSize, q: keyword, origin: originFilter, favorite: favoritesOnly }).catch(() => {}); }, [page, pageSize, keyword, originFilter, favoritesOnly]);
 
     const openCreate = () => {
         setEditingAsset(null);
@@ -125,7 +113,9 @@ export default function AssetsPage() {
         setIsAssetOpen(true);
     };
 
-    const openEdit = (asset: Asset) => {
+    const openEdit = async (asset: Asset) => {
+        const detail = await useAssetStore.getState().find(asset.id).catch(() => asset);
+        asset = detail || asset;
         setEditingAsset(asset);
         setFormKind(asset.kind);
         setImageDraft(asset.kind === "image" ? asset.data : null);
@@ -201,7 +191,9 @@ export default function AssetsPage() {
 
     const copyAssetText = async (asset: Asset) => {
         if (asset.kind !== "text") return;
-        copyText(asset.data.content, t("assets.textCopied"));
+        const detail = asset.summary ? await useAssetStore.getState().find(asset.id).catch(() => asset) : asset;
+        if (!detail || detail.kind !== "text") return;
+        copyText(detail.data.content, t("assets.textCopied"));
     };
 
     const downloadImage = async (asset: Asset) => {
@@ -226,7 +218,7 @@ export default function AssetsPage() {
             message.warning(t("assets.noneToExport"));
             return;
         }
-        try { await exportAssets(validAssets, t("assets.packageName")); }
+        try { const page = await workspaceRequest<{assets:Asset[]}>("assets/export"); await exportAssets(page.assets, t("assets.packageName")); }
         catch (error) { message.error(error instanceof Error ? error.message : "资产导出失败"); }
     };
 
@@ -255,9 +247,12 @@ export default function AssetsPage() {
     const confirmDelete = async () => {
         if (!deletingAsset) return;
         try {
+        const lastOnPage = assets.filter(asset => asset.id !== deletingAsset.id).length === 0;
         await removeAsset(deletingAsset.id);
         message.success(t("assets.deleted"));
         setDeletingAsset(null);
+        if (lastOnPage && page > 1) setPage(page - 1);
+        else void useAssetStore.getState().load({ page, pageSize, q: keyword, origin: originFilter, favorite: favoritesOnly }).catch(() => {});
         } catch(error) {message.error(error instanceof Error ? error.message : "资产删除失败");}
     };
 
@@ -301,7 +296,7 @@ export default function AssetsPage() {
                                     我的收藏
                                 </Button>
                                 <div className="narrow-page-hide ml-auto flex items-center gap-2">
-                                    <span className="mr-2 whitespace-nowrap text-sm text-stone-400">{filteredAssets.length} 项</span>
+                                    <span className="mr-2 whitespace-nowrap text-sm text-stone-400">{total} 项</span>
                                     <Dropdown
                                         trigger={["click"]}
                                         placement="bottomRight"
@@ -352,7 +347,7 @@ export default function AssetsPage() {
                             <Pagination
                                 current={page}
                                 pageSize={pageSize}
-                                total={filteredAssets.length}
+                                total={total}
                                 showSizeChanger
                                 pageSizeOptions={[10, 20, 50, 100]}
                                 onChange={(nextPage, nextPageSize) => {
@@ -496,7 +491,7 @@ function GrokIconAction({ label, disabled, pressed, iconOnly, className, onClick
 function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete, onToggleFavorite }: { asset: Asset; onOpen: () => void; onEdit: () => void; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void; onDelete: () => void; onToggleFavorite: () => void }) {
     const { t } = useTranslation();
     const fullCover = asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "");
-    const cover = fullCover ? mediaPreviewSrc(fullCover, 640) : "";
+    const cover = !fullCover ? "" : asset.kind === "image" && asset.data.mimeType === "image/gif" ? fullCover : mediaPreviewSrc(fullCover, 640);
     const favorite = asset.metadata?.favorite === true;
     return (
         <Card

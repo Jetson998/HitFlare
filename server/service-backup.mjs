@@ -17,9 +17,9 @@ import { acquireDataDirectory, assertRestoreReady } from "./data-directory-lock.
 import { createCredentialVault } from "./credential-vault.mjs";
 
 const contracts=[
-    ["hitflare.sqlite",1,AUTH_SCHEMA], ["hitflare-agent.sqlite",2,AGENT_SCHEMA], ["hitflare-reverse-prompt.sqlite",2,REVERSE_SCHEMA],
-    ["hitflare-workspace.sqlite",3,{...WORKSPACE_SCHEMA,call_details:["call_id","metadata_json"],...MANAGEMENT_SCHEMA}],
-    ["hitflare-generations.sqlite",1,GENERATION_SCHEMA], ["hitflare-canvases.sqlite",1,CANVAS_SCHEMA],
+    ["hitflare.sqlite",1,AUTH_SCHEMA], ["hitflare-agent.sqlite",3,AGENT_SCHEMA], ["hitflare-reverse-prompt.sqlite",3,REVERSE_SCHEMA],
+    ["hitflare-workspace.sqlite",5,{...WORKSPACE_SCHEMA,call_details:["call_id","metadata_json"],...MANAGEMENT_SCHEMA}],
+    ["hitflare-generations.sqlite",3,GENERATION_SCHEMA], ["hitflare-canvases.sqlite",1,CANVAS_SCHEMA],
 ];
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
 async function fileDigest(path) {const hash=createHash("sha256");for await(const chunk of createReadStream(path))hash.update(chunk);return hash.digest("hex");}
@@ -56,7 +56,9 @@ function validateData(handles,keyring) {
     for(const row of projects.values())if(!canvasDocumentSchema.safeParse(JSON.parse(row.document_json)).success)fail();
     for(const row of canvas.prepare("SELECT * FROM attachments").all()){const project=projects.get(row.project_id),owner=project?.owner_user_id;if(project?.deleted_at)continue;if(row.media_id)ref(owner,row.media_id);if(row.asset_id && assets.get(row.asset_id)?.owner_user_id!==owner)fail();}
     const threads=new Map(agent.prepare("SELECT * FROM threads").all().map(row=>[row.id,row]));
-    for(const row of threads.values()){const state=JSON.parse(row.document);if(state.storageVersion!==1 || state.id!==row.id || state.userId!==row.user_id || !Array.isArray(state.messages) || !Array.isArray(state.runs) || !state.draft)fail();}
+    for(const row of threads.values()){JSON.parse(row.draft_json);if(typeof row.title!=="string")fail();const state=JSON.parse(row.document || "{}");if(state.storageVersion===1 && (state.id!==row.id || state.userId!==row.user_id || !Array.isArray(state.messages) || !Array.isArray(state.runs) || !state.draft))fail();}
+    for(const row of agent.prepare("SELECT * FROM agent_turns").all()){JSON.parse(row.payload_json);if(threads.get(row.thread_id)?.user_id!==row.user_id)fail();}
+    for(const row of agent.prepare("SELECT * FROM agent_items").all()){JSON.parse(row.payload_json);if(threads.get(row.thread_id)?.user_id!==row.user_id)fail();}
     for(const row of agent.prepare("SELECT * FROM assets").all())if(threads.get(row.thread_id)?.user_id!==row.user_id)fail();
     for(const row of agent.prepare("SELECT * FROM preferences").all())if(threads.get(row.thread_id)?.user_id!==row.user_id)fail();
     for(const row of reverse.prepare("SELECT * FROM reverse_prompt_tasks").all()){if(digest(Buffer.from(row.image_bytes))!==row.image_hash)fail();for(const key of ["analysis_json","prompt_json"])if(row[key])JSON.parse(row[key]);}

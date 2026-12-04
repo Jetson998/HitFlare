@@ -8,7 +8,7 @@ import { configCard, configCardBody, configGroupLabel, configHint, configSelect 
 import { PromptSourceEditorDrawer } from "./prompt-source-editor-drawer";
 import { PromptSourceContentModal } from "./prompt-source-content-modal";
 import { requireAdminAction, useIsAdmin } from "@/lib/permissions";
-import { fetchPromptSourceStatuses, refreshAllSources, refreshSource } from "@/services/api/prompts";
+import { fetchCoverCapacity, fetchPromptSourceStatuses, refreshAllSources, refreshSource } from "@/services/api/prompts";
 import { PROMPT_SOURCE_INTERVALS, usePromptSourceStore } from "@/stores/use-prompt-source-store";
 import { useUserStore } from "@/stores/use-user-store";
 import type { PromptSource } from "@/services/api/prompt-source-presets";
@@ -29,6 +29,7 @@ export function ConfigPromptSources() {
     const toggleSource = usePromptSourceStore((state) => state.toggleSource);
     const updateSchedule = usePromptSourceStore((state) => state.updateSchedule);
     const statusQuery = useQuery({ queryKey: [...STATUS_QUERY_KEY,identity], queryFn: fetchPromptSourceStatuses, enabled:isAdmin });
+    const coverQuery = useQuery({ queryKey: ["inspiration-covers", identity], queryFn: fetchCoverCapacity, enabled: isAdmin, refetchInterval: 5000 });
 
     const [editingSource, setEditingSource] = useState<PromptSource | null>(null);
     const [viewingId, setViewingId] = useState("");
@@ -165,6 +166,7 @@ export function ConfigPromptSources() {
                         <span className="text-[13px] leading-5 text-[#6B7280]">{schedule.lastFetchedAt ? t("config.promptSources.lastFetched", { time: formatTime(schedule.lastFetchedAt, i18n.resolvedLanguage) }) : t("config.promptSources.neverScheduled")}</span>
                     </div>
                     <p className={configHint}>{t("config.promptSources.scheduleDescription")}</p>
+                    {coverQuery.data?.paused ? <p className="mt-2 text-[13px] leading-5 text-red-600">{t("config.promptSources.coverCapacity")}</p> : null}
                 </div>
             </section>
 

@@ -227,6 +227,6 @@ test("workspace reopen preserves media and assets; missing-file scan remains rea
     assert.equal((await store.assetDiagnostics()).missingObjects,0);
     await rename(path,path+".missing-fixture");
     const scan=await store.assetDiagnostics();assert.equal(scan.missingObjects,1);assert.equal(scan.unindexedFiles,1);
-    assert.deepEqual(await store.assetDiagnostics(),scan);assert.equal(store.listAssets("bill").length,1);
+    assert.deepEqual(await store.assetDiagnostics(),scan);assert.equal(store.listAssets("bill").assets.length,1);
     await rename(path+".missing-fixture",path);assert.deepEqual(await readFile(path),png);
 });

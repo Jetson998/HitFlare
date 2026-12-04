@@ -10,49 +10,7 @@ import { PromptDetailDialog } from "@/components/prompts/prompt-detail-dialog";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { ALL_PROMPTS_OPTION, fetchPromptSections, type Prompt, type PromptSection } from "@/services/api/prompts";
-
-const coverCache = new Map<string, boolean>();
-const coverLoading = new Set<string>();
-const coverListeners = new Set<() => void>();
-
-function publishCover(url: string, ok: boolean) {
-    if (coverCache.get(url) === ok) return;
-    coverCache.set(url, ok);
-    coverListeners.forEach((listener) => listener());
-}
-
-function ensureCovers(items: Prompt[]) {
-    for (const item of items) {
-        const url = item.coverUrl;
-        if (!url || coverCache.has(url) || coverLoading.has(url)) continue;
-        coverLoading.add(url);
-        const image = new Image();
-        const finish = (ok: boolean) => { window.clearTimeout(timer); coverLoading.delete(url); publishCover(url, ok); };
-        const timer = window.setTimeout(() => finish(false), 8000);
-        image.onload = () => finish(true);
-        image.onerror = () => finish(false);
-        image.src = url;
-    }
-}
-
-function useCoverResults() {
-    const [version, setVersion] = useState(0);
-    useEffect(() => {
-        const listener = () => setVersion((value) => value + 1);
-        coverListeners.add(listener);
-        return () => { coverListeners.delete(listener); };
-    }, []);
-    return version;
-}
-
-function usablePrompts(items: Prompt[]) {
-    return items.filter((item) => item.coverUrl && coverCache.get(item.coverUrl) === true);
-}
-
-function coversPending(items: Prompt[]) {
-    return items.some((item) => item.coverUrl && !coverCache.has(item.coverUrl));
-}
+import { ALL_PROMPTS_OPTION, fetchPromptDetail, fetchPromptSections, type Prompt, type PromptSection } from "@/services/api/prompts";
 
 export default function PromptsPage() {
     const { message } = App.useApp();
@@ -64,13 +22,13 @@ export default function PromptsPage() {
     const identity = useUserStore((state) => state.user?.sessionId);
     const addAsset = useAssetStore((state) => state.addAsset);
     const copyText = useCopyText();
-    const coverVersion = useCoverResults();
     const inCategory = selectedCategory !== ALL_PROMPTS_OPTION;
-    const { query, items: promptItems, total: totalPrompts } = usePromptList({ keyword: titleKeyword, tags: [], category: selectedCategory, enabled: inCategory });
+    const { query, items: promptItems, total: totalPrompts, preparing } = usePromptList({ keyword: titleKeyword, tags: [], category: selectedCategory, enabled: inCategory });
     const sectionsQuery = useQuery({
         queryKey: ["prompt-sections", identity, debouncedKeyword],
         queryFn: () => fetchPromptSections(debouncedKeyword),
         enabled: Boolean(identity),
+        refetchInterval: (current) => current.state.data?.preparing ? 3000 : false,
     });
 
     useEffect(() => {
@@ -85,16 +43,11 @@ export default function PromptsPage() {
     }, [inCategory, message, query.error, query.isError, sectionsQuery.error, sectionsQuery.isError, t]);
 
     const sections = sectionsQuery.data?.sections || [];
-    useEffect(() => { ensureCovers(inCategory ? promptItems : sections.flatMap((section) => section.items)); }, [inCategory, promptItems, sections]);
-    useEffect(() => {
-        if (!inCategory || query.isFetchingNextPage || !query.hasNextPage || coversPending(promptItems)) return;
-        if (usablePrompts(promptItems).length >= 8) return;
-        void query.fetchNextPage();
-    }, [coverVersion, inCategory, promptItems, query.hasNextPage, query.isFetchingNextPage, query.fetchNextPage]);
 
     const savePromptAsset = async (item: Prompt) => {
         try {
-            await addAsset({ kind: "text", title: item.title, coverUrl: item.coverUrl, tags: item.tags, source: item.category, data: { content: item.prompt }, metadata: { source: "prompt-library", promptId: item.id, githubUrl: item.githubUrl } });
+            const detail = await loadPrompt(item);
+            await addAsset({ kind: "text", title: detail.title, coverUrl: detail.coverUrl, tags: detail.tags, source: detail.category, data: { content: detail.prompt }, metadata: { source: "prompt-library", promptId: detail.id, githubUrl: detail.githubUrl } });
             message.success(t("common.addedToAssets"));
         } catch (error) { message.error(error instanceof Error ? error.message : "资产保存失败，请稍后重试"); }
     };
@@ -117,15 +70,17 @@ export default function PromptsPage() {
         return () => observer.disconnect();
     }, []);
     const openCategory = (category: string) => setSelectedCategory(category);
+    const loadPrompt = async (item: Prompt) => item.prompt ? item : fetchPromptDetail(item.sourceId, item.id);
+    const openPrompt = async (item: Prompt) => { try { setSelectedPrompt(await loadPrompt(item)); } catch (error) { message.error(error instanceof Error ? error.message : "灵感详情读取失败"); } };
+    const copyPrompt = async (item: Prompt) => { try { const detail = await loadPrompt(item); copyText(detail.prompt, t("common.promptCopied")); } catch (error) { message.error(error instanceof Error ? error.message : "灵感详情读取失败"); } };
 
     const categoryLabel = (category: string) => category || t("prompts.other");
     const card = (item: Prompt) => (
-        <PromptCard compact={pageNarrow} item={item} onOpen={() => setSelectedPrompt(item)} onCopy={() => copyText(item.prompt, t("common.promptCopied"))} extraAction={<Button type="text" size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => savePromptAsset(item)}>{t("common.addToAssets")}</Button>} />
+        <PromptCard compact={pageNarrow} item={item} onOpen={() => void openPrompt(item)} onCopy={() => void copyPrompt(item)} extraAction={<Button type="text" size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => void savePromptAsset(item)}>{t("common.addToAssets")}</Button>} />
     );
-    const visibleCategoryItems = usablePrompts(promptItems);
-    const categoryPending = coversPending(promptItems);
-    const overviewPending = sections.some((section) => coversPending(section.items));
-    const overviewHasCards = sections.some((section) => usablePrompts(section.items).length > 0);
+    const visibleCategoryItems = promptItems;
+    const overviewHasCards = sections.some((section) => section.items.length > 0);
+    const overviewPreparing = Boolean(sectionsQuery.data?.preparing) && !overviewHasCards;
     const visibleTotal = inCategory ? totalPrompts : sectionsQuery.data?.total || 0;
 
     return (
@@ -147,12 +102,12 @@ export default function PromptsPage() {
                                 <h2 className="m-0 min-w-0 truncate text-[15px] font-medium leading-6 text-stone-900 dark:text-stone-100">{categoryLabel(selectedCategory)}</h2>
                                 <button type="button" className="inline-flex shrink-0 items-center gap-1 text-[13px] leading-5 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100" onClick={() => openCategory(ALL_PROMPTS_OPTION)}><ArrowLeft className="size-3.5" />{t("prompts.backToCategories")}</button>
                             </div>
-                            {query.isLoading || (categoryPending && visibleCategoryItems.length === 0) ? <div className="flex h-60 items-center justify-center"><Spin /></div> : <PromptGrid narrow={pageNarrow} items={visibleCategoryItems} renderCard={card} emptyText={t("prompts.empty")} />}
+                            {query.isLoading || (preparing && visibleCategoryItems.length === 0) ? <div className="flex h-60 items-center justify-center"><Spin /></div> : <PromptGrid narrow={pageNarrow} items={visibleCategoryItems} renderCard={card} emptyText={t("prompts.empty")} />}
                             <div className="mt-6 text-center text-xs text-stone-500 dark:text-stone-400">{query.isFetchingNextPage ? t("prompts.loading") : query.hasNextPage ? t("prompts.loadMore") : visibleCategoryItems.length > 0 ? t("prompts.end") : null}</div>
                         </section>
-                    ) : sectionsQuery.isLoading ? <div className="flex h-60 items-center justify-center"><Spin /></div> : !overviewPending && !overviewHasCards ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("prompts.empty")} className="py-16" /> : (
+                    ) : sectionsQuery.isLoading || overviewPreparing ? <div className="flex h-60 items-center justify-center"><Spin /></div> : !overviewHasCards ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("prompts.empty")} className="py-16" /> : (
                         <div className="space-y-8">
-                            {sections.map((section) => <CategorySection key={section.name || "other"} section={section} label={categoryLabel(section.name)} onOpen={() => openCategory(section.name)} viewAllLabel={t("prompts.viewAll")} renderCard={card} coverVersion={coverVersion} narrow={pageNarrow} />)}
+                            {sections.map((section) => <CategorySection key={section.name || "other"} section={section} label={categoryLabel(section.name)} onOpen={() => openCategory(section.name)} viewAllLabel={t("prompts.viewAll")} renderCard={card} narrow={pageNarrow} />)}
                         </div>
                     )}
                 </div>
@@ -162,11 +117,8 @@ export default function PromptsPage() {
     );
 }
 
-function CategorySection({ section, label, onOpen, viewAllLabel, renderCard, coverVersion, narrow }: { section: PromptSection; label: string; onOpen: () => void; viewAllLabel: string; renderCard: (item: Prompt) => ReactNode; coverVersion: number; narrow: boolean }) {
-    const shown = usablePrompts(section.items);
-    const pending = coversPending(section.items);
-    void coverVersion;
-    if (!pending && shown.length === 0 && section.items.length >= section.total) return null;
+function CategorySection({ section, label, onOpen, viewAllLabel, renderCard, narrow }: { section: PromptSection; label: string; onOpen: () => void; viewAllLabel: string; renderCard: (item: Prompt) => ReactNode; narrow: boolean }) {
+    if (!section.total) return null;
     return (
         <section aria-label={label}>
             <div className="mb-3 flex items-center justify-between gap-3">
@@ -176,12 +128,12 @@ function CategorySection({ section, label, onOpen, viewAllLabel, renderCard, cov
                     <ArrowRight className="size-3.5" />
                 </button>
             </div>
-            {shown.length === 0 ? pending ? <div className="flex h-24 items-center justify-center"><Spin /></div> : null : <TwoRowCards narrow={narrow} items={section.items} renderCard={renderCard} coverVersion={coverVersion} />}
+            <TwoRowCards narrow={narrow} items={section.items} renderCard={renderCard} />
         </section>
     );
 }
 
-function TwoRowCards({ items, renderCard, coverVersion, narrow }: { items: Prompt[]; renderCard: (item: Prompt) => ReactNode; coverVersion: number; narrow: boolean }) {
+function TwoRowCards({ items, renderCard, narrow }: { items: Prompt[]; renderCard: (item: Prompt) => ReactNode; narrow: boolean }) {
     const ref = useRef<HTMLDivElement>(null);
     const [columns, setColumns] = useState(narrow ? 2 : 4);
     useEffect(() => {
@@ -193,8 +145,7 @@ function TwoRowCards({ items, renderCard, coverVersion, narrow }: { items: Promp
         observer.observe(node);
         return () => observer.disconnect();
     }, [narrow]);
-    void coverVersion;
-    const shown = usablePrompts(items).slice(0, columns * 2);
+    const shown = items.slice(0, columns * 2);
     return <div ref={ref} className={narrow ? "grid grid-cols-2 gap-3" : "workspace-grid"}>{shown.map((item) => <div key={`${item.sourceId}:${item.id}`}>{renderCard(item)}</div>)}</div>;
 }
 

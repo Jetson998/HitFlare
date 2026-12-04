@@ -141,6 +141,7 @@ export default function ReversePromptPage() {
     const [uploading, setUploading] = useState(false);
     const [assetPickerOpen,setAssetPickerOpen]=useState(false);
     const [historyScreen, setHistoryScreen] = useState(false);
+    const [historyMoreState, setHistoryMoreState] = useState<"idle" | "loading" | "error">("idle");
     const [dragActive, setDragActive] = useState(false);
     const [referenceMenu, setReferenceMenu] = useState<{ x: number; y: number } | null>(null);
     const [referencePreview, setReferencePreview] = useState(false);
@@ -595,6 +596,9 @@ export default function ReversePromptPage() {
             newLabel="新建反推"
             leading={closeScreen ? <button type="button" className="grid size-9 place-items-center rounded-full bg-white text-[#111827] shadow-[0_1px_2px_rgba(16,24,40,.06)] dark:bg-stone-800 dark:text-stone-100" aria-label="返回创作" onClick={() => setHistoryScreen(false)}><ChevronLeft className="size-5" /></button> : undefined}
             onNew={() => { setHistoryScreen(false); startFresh(); }}
+            hasMore={Boolean(useReversePromptStore(state => state.historyCursor))}
+            moreState={historyMoreState}
+            onMore={() => { if (historyMoreState === "loading") return; setHistoryMoreState("loading"); void useReversePromptStore.getState().loadMoreHistory().then(() => setHistoryMoreState("idle"), () => setHistoryMoreState("error")); }}
             onSelectLog={(log) => { setHistoryScreen(false); setReferenceOpen(false); void selectHistory(log.id); }}
         />
     );

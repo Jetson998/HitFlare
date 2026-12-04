@@ -93,12 +93,12 @@ test("restart preserves browser unknown and completed history; unknown DB versio
 test("workspace v1 upgrade backs up committed data; conflicting backups stop another migration",async t=>{
     const root=new URL("../.local/serviceization/",import.meta.url);await mkdir(root,{recursive:true});const dir=await mkdtemp(join(root.pathname,"p3-migrate-"));t.after(()=>rm(dir,{recursive:true,force:true}));
     let workspace=await createWorkspaceStore(dir,testKeyring);workspace.saveChannel("bill",channel);workspace.savePreferences("bill",{quality:"high"});workspace.close();
-    let db=new DatabaseSync(join(dir,"hitflare-workspace.sqlite"));db.exec("DROP TABLE call_details; DROP TABLE inspiration_sources; DROP TABLE inspiration_schedule; DROP TABLE management_audit; DROP TABLE application_errors; PRAGMA user_version=1;");db.close();
+    let db=new DatabaseSync(join(dir,"hitflare-workspace.sqlite"));db.exec("DROP TABLE IF EXISTS inspiration_covers; DROP TABLE IF EXISTS inspiration_items; PRAGMA user_version=3;");db.close();
     workspace=await createWorkspaceStore(dir,testKeyring);assert.equal(workspace.preferences("bill").quality,"high");assert.equal(workspace.runtimeSecret("bill",channel.id).apiKey,channel.apiKey);workspace.close();
-    const backup=await verifyBackup(join(dir,"schema-backups/hitflare-workspace.sqlite-v1-to-v2"));assert.equal(backup.manifest.from,1);assert.equal(backup.manifest.to,2);assert.equal(backup.bytes.includes(Buffer.from(channel.apiKey)),false);
-    db=new DatabaseSync(join(dir,"hitflare-workspace.sqlite"));assert.equal(db.prepare("PRAGMA user_version").get().user_version,3);db.exec("DROP TABLE call_details; DROP TABLE inspiration_sources; DROP TABLE inspiration_schedule; DROP TABLE management_audit; DROP TABLE application_errors; PRAGMA user_version=1;");db.close();
+    const backup=await verifyBackup(join(dir,"schema-backups/hitflare-workspace.sqlite-v3-to-v4"));assert.equal(backup.manifest.from,3);assert.equal(backup.manifest.to,4);assert.equal(backup.bytes.includes(Buffer.from(channel.apiKey)),false);
+    db=new DatabaseSync(join(dir,"hitflare-workspace.sqlite"));assert.equal(db.prepare("PRAGMA user_version").get().user_version,5);db.exec("DROP TABLE IF EXISTS inspiration_covers; DROP TABLE IF EXISTS inspiration_items; PRAGMA user_version=3;");db.close();
     await assert.rejects(createWorkspaceStore(dir,testKeyring),/backup already exists/);
-    db=new DatabaseSync(join(dir,"hitflare-workspace.sqlite"));assert.equal(db.prepare("PRAGMA user_version").get().user_version,1);db.close();
+    db=new DatabaseSync(join(dir,"hitflare-workspace.sqlite"));assert.equal(db.prepare("PRAGMA user_version").get().user_version,3);db.close();
 });
 test("observed call usage comes from provider response and preserves 200 schema failure",async t=>{
     const root=new URL("../.local/serviceization/",import.meta.url);await mkdir(root,{recursive:true});const dir=await mkdtemp(join(root.pathname,"p3-observed-"));t.after(()=>rm(dir,{recursive:true,force:true}));

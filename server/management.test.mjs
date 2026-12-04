@@ -15,6 +15,12 @@ const privatePrompt="p5-private-prompt-must-not-appear",password="p5-local-passw
 const fixtureItems=[{id:"published-1",title:"公开灵感",prompt:"公开测试提示词",tags:["test"],description:"公开内容",sourceUrl:"https://hidden.example/source",githubUrl:"https://hidden.example/repo",apiKey:"fixture-secret",referenceImageUrls:[]}];
 const sourceInput=(extra={})=>({name:"P5 测试来源",url:"https://sources.example/list.json",homepage:"https://sources.example",enabled:false,...extra});
 const canvasInput=media=>({clientRequestId:randomUUID(),title:"P5 私有画布",document:{nodes:[{id:"n",type:"image",title:"图片",position:{x:0,y:0},width:100,height:100,metadata:{storageKey:media.id,content:media.url}}],connections:[],chatSessions:[],activeChatId:null,backgroundMode:"blank",showImageInfo:true,viewport:{x:0,y:0,k:1}}});
+function markReady(dir, sourceId) {
+    const db = new DatabaseSync(join(dir, "hitflare-workspace.sqlite"));
+    db.prepare("INSERT OR REPLACE INTO inspiration_covers(tenant_id,source_id,item_id,source_url,status,error,path,bytes,etag,updated_at) VALUES('default',?,'published-1','','ready','','published-1.jpg',1,'',?)").run(sourceId, new Date().toISOString());
+    db.close();
+}
+
 async function lab(t,sourceFetch=async()=>new Response(JSON.stringify(fixtureItems),{status:200})) {
     const root=new URL("../.local/serviceization/",import.meta.url).pathname;await mkdir(root,{recursive:true});const dir=await mkdtemp(join(root,"p5-api-"));
     const server=await createApp({dataDir:dir,keyring:testKeyring,sourceFetch,agentModel:{configured:true,generate:async()=>({type:"message",message:"假模型结果"})},reversePromptModelFactory:()=>({observe:async()=>JSON.stringify(observation),refine:async()=>"假模型精修"})});
@@ -27,17 +33,18 @@ async function lab(t,sourceFetch=async()=>new Response(JSON.stringify(fixtureIte
     return {dir,api,base,server,stop};
 }
 test("ADMIN sources stay server-authoritative; publication/redaction/read and admin API authorization",async t=>{
-    const {api}=await lab(t);
+    const {api,dir}=await lab(t);
     for(const path of ["/api/admin/logs","/api/admin/storage-diagnostics","/api/admin/inspiration-sources","/api/admin/request-logs"])for(const owner of ["bill","alice"])assert.equal((await api(path,"GET",null,owner)).status,403);
     assert.equal((await api("/api/admin/inspiration-sources","POST",sourceInput(),"bill")).status,403);
     const source=(await api("/api/admin/inspiration-sources","POST",sourceInput())).data.source;
     assert.equal((await api(`/api/admin/inspiration-sources/${source.id}/refresh`,"POST",{})).data.success,true);
-    assert.equal((await api("/api/inspirations","GET",null,"bill")).data.some(item=>item.id==="published-1"),false);
+    assert.equal((await api("/api/inspirations","GET",null,"bill")).data.items.some(item=>item.id==="published-1"),false);
     assert.equal((await api(`/api/admin/inspiration-sources/${source.id}`,"PUT",{...source,enabled:true})).status,200);
+    markReady(dir, source.id);
     const publicData=(await api("/api/inspirations","GET",null,"bill")).data;
-    assert.ok(publicData.some(item=>item.id==="published-1"));for(const secret of [source.url,source.homepage,"hidden.example","fixture-secret","sourceUrl","githubUrl"])assert.equal(JSON.stringify(publicData).includes(secret),false);
+    assert.ok(publicData.items.some(item=>item.id==="published-1"));for(const secret of [source.url,source.homepage,"hidden.example","fixture-secret","sourceUrl","githubUrl"])assert.equal(JSON.stringify(publicData).includes(secret),false);
     const list=(await api("/api/inspiration-sources","GET",null,"bill")).data;assert.ok(list.sources.some(item=>item.id===source.id));assert.equal(JSON.stringify(list).includes("url"),false);
-    assert.equal((await api(`/api/admin/inspiration-sources/${source.id}`,"PUT",{...source,enabled:false})).status,200);assert.equal((await api("/api/inspirations","GET",null,"bill")).data.some(item=>item.id==="published-1"),false);
+    assert.equal((await api(`/api/admin/inspiration-sources/${source.id}`,"PUT",{...source,enabled:false})).status,200);assert.equal((await api("/api/inspirations","GET",null,"bill")).data.items.some(item=>item.id==="published-1"),false);
     const audit=(await api("/api/admin/logs")).data.audit;assert.ok(audit.some(row=>row.action==="source_refresh" && row.targetId===source.id));
 });
 test("SOURCE rejects SSRF literals, credentials, redirects and unsupported script fields without retry",async t=>{
@@ -48,10 +55,10 @@ test("SOURCE rejects SSRF literals, credentials, redirects and unsupported scrip
     const result=await api(`/api/admin/inspiration-sources/${source.id}/refresh`,"POST",{});assert.equal(result.data.success,false);assert.equal(result.data.upstreamHttpStatus,302);assert.equal(requests,1);assert.equal(result.data.lastError.includes("127.0.0.1"),false);
 });
 test("SOURCE failed refresh preserves last successful published content; invalid JSON never becomes published",async t=>{
-    let mode="ok";const {api}=await lab(t,async()=>mode==="ok"?new Response(JSON.stringify(fixtureItems)):mode==="invalid"?new Response("not JSON"):new Response(JSON.stringify({error:{message:privatePrompt}}),{status:403}));
+    let mode="ok";const {api,dir}=await lab(t,async()=>mode==="ok"?new Response(JSON.stringify(fixtureItems)):mode==="invalid"?new Response("not JSON"):new Response(JSON.stringify({error:{message:privatePrompt}}),{status:403}));
     const source=(await api("/api/admin/inspiration-sources","POST",sourceInput({enabled:true}))).data.source;
     const refresh=()=>api(`/api/admin/inspiration-sources/${source.id}/refresh`,"POST",{});
-    assert.equal((await refresh()).data.success,true);mode="403";const failed=await refresh();assert.equal(failed.data.upstreamHttpStatus,403);assert.equal(failed.data.success,false);assert.ok((await api("/api/inspirations","GET",null,"bill")).data.some(item=>item.id==="published-1"));mode="invalid";assert.equal((await refresh()).data.success,false);assert.equal(JSON.stringify((await api("/api/admin/logs")).data).includes(privatePrompt),false);
+    assert.equal((await refresh()).data.success,true);markReady(dir, source.id);mode="403";const failed=await refresh();assert.equal(failed.data.upstreamHttpStatus,403);assert.equal(failed.data.success,false);assert.ok((await api("/api/inspirations","GET",null,"bill")).data.items.some(item=>item.id==="published-1"));mode="invalid";assert.equal((await refresh()).data.success,false);assert.equal(JSON.stringify((await api("/api/admin/logs")).data).includes(privatePrompt),false);
 });
 test("SOURCE coalesces same refresh; config change/deletion prevents stale publish; revoked sessions cannot commit",async t=>{
     let received=0,release;const {api,dir}=await lab(t,async()=>{received++;return new Promise(resolve=>{release=()=>resolve(new Response(JSON.stringify(fixtureItems)));});});
@@ -102,9 +109,9 @@ test("STORAGE repeated read-only scan protects shared asset/history/canvas refs 
 });
 test("MIG workspace v2 to v3 is backed up and preserves IDs/key; conflicts and unknown version stop migration",async t=>{
     const root=new URL("../.local/serviceization/",import.meta.url).pathname;await mkdir(root,{recursive:true});const dir=await mkdtemp(join(root,"p5-migrate-"));t.after(()=>rm(dir,{recursive:true,force:true}));
-    let store=await createWorkspaceStore(dir,testKeyring);store.saveChannel("bill",testChannel);store.close();let db=new DatabaseSync(join(dir,"hitflare-workspace.sqlite"));db.exec("DROP TABLE inspiration_sources;DROP TABLE inspiration_schedule;DROP TABLE management_audit;DROP TABLE application_errors;PRAGMA user_version=2");db.close();
-    store=await createWorkspaceStore(dir,testKeyring);assert.equal(store.runtimeSecret("bill",testChannel.id).apiKey,testChannel.apiKey);store.close();const copied=await verifyBackup(join(dir,"schema-backups/hitflare-workspace.sqlite-v2-to-v3"));assert.equal(copied.manifest.from,2);
-    db=new DatabaseSync(join(dir,"hitflare-workspace.sqlite"));db.exec("DROP TABLE inspiration_sources;DROP TABLE inspiration_schedule;DROP TABLE management_audit;DROP TABLE application_errors;PRAGMA user_version=2");db.close();await assert.rejects(createWorkspaceStore(dir,testKeyring),/backup already exists/);
+    let store=await createWorkspaceStore(dir,testKeyring);store.saveChannel("bill",testChannel);store.close();let db=new DatabaseSync(join(dir,"hitflare-workspace.sqlite"));db.exec("DROP TABLE IF EXISTS inspiration_covers;DROP TABLE IF EXISTS inspiration_items;PRAGMA user_version=3");db.close();
+    store=await createWorkspaceStore(dir,testKeyring);assert.equal(store.runtimeSecret("bill",testChannel.id).apiKey,testChannel.apiKey);store.close();const copied=await verifyBackup(join(dir,"schema-backups/hitflare-workspace.sqlite-v3-to-v4"));assert.equal(copied.manifest.from,3);assert.equal(copied.manifest.to,4);
+    db=new DatabaseSync(join(dir,"hitflare-workspace.sqlite"));db.exec("DROP TABLE IF EXISTS inspiration_covers;DROP TABLE IF EXISTS inspiration_items;PRAGMA user_version=3");db.close();await assert.rejects(createWorkspaceStore(dir,testKeyring),/backup already exists/);
     db=new DatabaseSync(join(dir,"hitflare-workspace.sqlite"));db.exec("PRAGMA user_version=99");db.close();await assert.rejects(createWorkspaceStore(dir,testKeyring),/version is unknown/);
 });
 test("BACKUP six databases/media use maintenance barrier, restore new directory, preserve ownership/IDs/login and audit outcomes",async t=>{

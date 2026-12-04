@@ -21,6 +21,8 @@ type ReversePromptStore = ReversePromptState & {
     refreshingTasks: boolean;
     submitting: boolean;
     openingHistoryId?: string;
+    historyCursor: string | null;
+    loadMoreHistory: () => Promise<void>;
     initialize: (userId: string, fallbackModel: string) => Promise<void>;
     refreshTasks: (restoreActive?: boolean) => Promise<void>;
     setModel: (model: string) => void;
@@ -92,6 +94,9 @@ function activeTask(id?: string): ActiveTask | null {
     const task = id ? snapshots.get(id) : undefined;
     return task && isReversePromptRunning(task.status) ? { startedAt: readClick(id) || Date.parse(task.startedAt || task.createdAt), stage: task.stage } : null;
 }
+async function firstReversePromptTasks(userId: string) {
+    return listReversePromptTasks(userId);
+}
 async function allReversePromptTasks(userId: string) {
     const tasks: ReversePromptTaskSummary[] = [];
     let cursor: string | undefined;
@@ -141,7 +146,7 @@ function adoptedTextModel(preferred: string | undefined, fallback: string) {
 }
 
 export const useReversePromptStore = create<ReversePromptStore>()((set, get) => ({
-    ...emptyReversePromptState(), ownerUserId: "", hydratedUserId: "", currentResult: null, activeTaskId: undefined, activeTask: null, storageError: false, connectionIssue: undefined, refreshingTasks: false, submitting: false,
+    ...emptyReversePromptState(), ownerUserId: "", hydratedUserId: "", currentResult: null, activeTaskId: undefined, activeTask: null, storageError: false, connectionIssue: undefined, refreshingTasks: false, submitting: false, historyCursor: null,
     initialize: async (userId, fallbackModel) => {
         if (initialization?.userId === userId && initialization.version === sessionVersion) return initialization.promise;
         if (get().ownerUserId === userId && get().hydratedUserId === userId) {
@@ -165,9 +170,10 @@ export const useReversePromptStore = create<ReversePromptStore>()((set, get) => 
         initialization = request;
         request.promise = (async () => {
             try {
-                const [local, listed, running] = await Promise.all([loadReversePromptState(userId), allReversePromptTasks(userId), activeReversePromptTasks(userId)]);
+                const [local, page, running] = await Promise.all([loadReversePromptState(userId), firstReversePromptTasks(userId), activeReversePromptTasks(userId)]);
+                const listed = page.tasks;
                 if (!ownerCurrent(userId, version)) return;
-                set({ draft: null, model: useConfigStore.getState().loaded ? adoptedTextModel(local.model, fallbackModel) : (local.model || fallbackModel), pendingRequestId: local.pendingRequestId, hydratedUserId: userId, history: listed.map(historyItem) });
+                set({ draft: null, model: useConfigStore.getState().loaded ? adoptedTextModel(local.model, fallbackModel) : (local.model || fallbackModel), pendingRequestId: local.pendingRequestId, hydratedUserId: userId, history: listed.map(historyItem), historyCursor: page.nextCursor });
                 const firstId = listed[0]?.id;
                 if (firstId && !snapshots.has(firstId)) void getReversePromptTask(userId, firstId).then(task => { if (ownerCurrent(userId, version)) snapshots.set(task.id, task); }).catch(() => undefined);
                 running.forEach(applyTask);
@@ -217,13 +223,14 @@ export const useReversePromptStore = create<ReversePromptStore>()((set, get) => 
         set({ refreshingTasks: true });
         request.promise = (async () => {
             try {
-                const [listed, running] = await Promise.all([allReversePromptTasks(userId), activeReversePromptTasks(userId)]);
+                const [page, running] = await Promise.all([firstReversePromptTasks(userId), activeReversePromptTasks(userId)]);
+                const listed = page.tasks;
                 if (!ownerCurrent(userId, version)) return;
                 const entries = listed.map(task => {
                     const known = snapshots.get(task.id);
                     return historyItem(known && known.revision >= task.revision ? { ...known, text: taskText(known) } : task);
                 });
-                set({ history: mergeHistory(entries) });
+                set({ history: mergeHistory(entries), historyCursor: page.nextCursor });
                 const firstId = listed[0]?.id;
                 if (firstId && !snapshots.has(firstId)) void getReversePromptTask(userId, firstId).then(task => { if (ownerCurrent(userId, version)) snapshots.set(task.id, task); }).catch(() => undefined);
                 running.forEach(applyTask);
@@ -281,7 +288,8 @@ export const useReversePromptStore = create<ReversePromptStore>()((set, get) => 
             if (!ownerCurrent(userId, version) || selection !== selectionVersion) return;
             applyTask(task);
             const existing = get().draft?.source;
-            const blob = existing?.sourceId === task.source.sourceId ? existing.blob : imageBlobs.get(id) || await fetchReversePromptImage(userId, id);
+            const blob = existing?.sourceId === task.source.sourceId ? existing.blob : imageBlobs.get(id);
+            if (!blob) { void fetchReversePromptImage(userId, id).then(image => { if (ownerCurrent(userId, version) && selection === selectionVersion) { imageBlobs.set(id, image); const source = { ...task.source, blob: image }; set(state => state.selectedHistoryId === id ? { currentResult: currentResult(snapshots.get(id) || task, source) } : {}); } }).catch(() => {}); return; }
             if (existing?.sourceId !== task.source.sourceId) imageBlobs.set(id, blob);
             if (!ownerCurrent(userId, version) || selection !== selectionVersion) return;
             const source: VisualImageSource = { ...task.source, blob };
@@ -332,6 +340,12 @@ export const useReversePromptStore = create<ReversePromptStore>()((set, get) => 
             if (ownerCurrent(userId, version)) set({ error: knownRejected ? error.message : "提交响应未确认，请先刷新任务状态；再次点击开始会沿用同一请求标识，避免重复执行" });
             void persist(userId);
         } finally { if (ownerCurrent(userId, version)) set({ submitting: false }); }
+    },
+    loadMoreHistory: async () => {
+        const cursor = get().historyCursor; const userId = get().ownerUserId;
+        if (!cursor || !userId) return;
+        const page = await listReversePromptTasks(userId, cursor);
+        set(state => ({ history: mergeHistory(page.tasks.map(historyItem)), historyCursor: page.nextCursor }));
     },
     stop: async () => {
         const userId = get().ownerUserId; const id = get().activeTaskId; const version = sessionVersion;

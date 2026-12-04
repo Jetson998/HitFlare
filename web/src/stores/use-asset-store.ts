@@ -21,12 +21,15 @@ type AssetBase<T extends AssetKind> = {
     createdAt: string;
     updatedAt: string;
     metadata?: Record<string, unknown>;
+    summary?: boolean;
 };
 
 type AssetInput=Omit<Asset,"id"|"createdAt"|"updatedAt">;
 type AssetStore={
-    hydrated:boolean;assets:Asset[];error:string;
-    load:()=>Promise<void>;
+    hydrated:boolean;assets:Asset[];total:number;error:string;
+    load:(query?:{page?:number;pageSize?:number;q?:string;origin?:string;kind?:string;favorite?:boolean})=>Promise<void>;
+    query:(query?:{page?:number;pageSize?:number;q?:string;origin?:string;kind?:string;favorite?:boolean;tag?:string;assetKey?:string})=>Promise<{assets:Asset[];total:number;tags?:string[]}>;
+    find:(id:string)=>Promise<Asset|undefined>;
     addAsset:(asset:AssetInput)=>Promise<string>;
     updateAsset:(id:string,patch:Partial<Omit<Asset,"id"|"createdAt">>)=>Promise<void>;
     removeAsset:(id:string)=>Promise<void>;
@@ -49,13 +52,22 @@ async function serverAsset(input:AssetInput) {
     return {...input,data,coverUrl};
 }
 export const useAssetStore=create<AssetStore>()((set,get)=>({
-    hydrated:false,assets:[],error:"",
-    load:async()=>{
+    hydrated:false,assets:[],total:0,error:"",
+    load:async(query={})=>{
         const current=epoch;
         try {
-            const {assets}=await workspaceRequest<{assets:Asset[]}>("assets");
-            if(current===epoch) set({assets,hydrated:true,error:""});
+            const page=await get().query(query);
+            if(current===epoch) set({assets:page.assets,total:page.total,hydrated:true,error:""});
         } catch(error) {if(current===epoch) set({error:error instanceof Error ? error.message : "资产加载失败"});throw error;}
+    },
+    query:async(query={})=>{
+        const params=new URLSearchParams({page:String(query.page||1),pageSize:String(query.pageSize||10),q:query.q||"",origin:query.origin||"all",kind:query.kind||"",favorite:query.favorite?"1":"0",tag:query.tag||"",assetKey:query.assetKey||""});
+        return workspaceRequest<{assets:Asset[];total:number;tags?:string[]}>(`assets?${params}`);
+    },
+    find:async id=>{
+        const page=await workspaceRequest<{asset:Asset}>(`assets/${encodeURIComponent(id)}`);
+        set(state=>({assets:state.assets.some(item=>item.id===id) ? state.assets.map(item=>item.id===id ? page.asset : item) : state.assets}));
+        return page.asset;
     },
     addAsset:async input=>{
         const current=epoch;
@@ -68,9 +80,9 @@ export const useAssetStore=create<AssetStore>()((set,get)=>({
         return asset.id;
     },
     updateAsset:async(id,patch)=>{
-        const current=epoch,previous=get().assets.find(item=>item.id===id);
+        const current=epoch,previous=await get().find(id);
         if(!previous) throw new Error("资产不存在，请刷新后重试");
-        const {id:unused,createdAt,updatedAt,...input}={...previous,...patch};
+        const {id:unused,createdAt,updatedAt,summary:unusedSummary,...input}={...previous,...patch,metadata:{...previous.metadata,...patch.metadata}};
         const payload=await serverAsset(input as AssetInput);
         if(current!==epoch) throw new Error("登录账号已改变，请重新保存");
         const {asset}=await workspaceJson<{asset:Asset}>(`assets/${encodeURIComponent(id)}`,"PUT",payload);
@@ -86,7 +98,5 @@ export const useAssetStore=create<AssetStore>()((set,get)=>({
 }));
 useUserStore.subscribe((state,previous)=>{
     if(state.user?.sessionId===previous.user?.sessionId) return;
-    epoch++;useAssetStore.setState({assets:[],hydrated:false,error:""});
-    if(state.user) void useAssetStore.getState().load().catch(()=>{});
+    epoch++;useAssetStore.setState({assets:[],total:0,hydrated:false,error:""});
 });
-if(useUserStore.getState().user) void useAssetStore.getState().load().catch(()=>{});

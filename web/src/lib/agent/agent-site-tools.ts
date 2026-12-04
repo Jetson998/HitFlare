@@ -267,30 +267,15 @@ async function searchPrompts(input: SiteToolInput) {
     };
 }
 
-function listAssets(input: SiteToolInput) {
-    const { assets, hydrated } = useAssetStore.getState();
-    if (!hydrated) throw new Error(siteText("assetsLoading"));
-    const kind = input.kind === "text" || input.kind === "image" || input.kind === "video" || input.kind === "audio" ? input.kind : "all";
-    const keyword = String(input.keyword || "").trim().toLowerCase();
-    const filtered = assets.filter((asset) => {
-        if (kind !== "all" && asset.kind !== kind) return false;
-        if (!keyword) return true;
-        return [asset.title, asset.note, asset.source, ...asset.tags].filter(Boolean).join(" ").toLowerCase().includes(keyword);
-    });
-    const { page, pageSize, start, end } = paginate(input, filtered.length, 20);
-    const items = filtered.slice(start, end).map((asset) => ({
-        id: asset.id,
-        kind: asset.kind,
-        title: asset.title,
-        tags: asset.tags,
-        source: asset.source,
-        note: asset.note,
-        createdAt: asset.createdAt,
-        updatedAt: asset.updatedAt,
-        coverUrl: asset.coverUrl || undefined,
-        content: asset.kind === "text" ? asset.data.content : undefined,
-    }));
-    return { total: filtered.length, page, pageSize, items };
+async function listAssets(input: SiteToolInput) {
+    const kind = input.kind === "text" || input.kind === "image" || input.kind === "video" || input.kind === "audio" ? input.kind : "";
+    const page = Math.max(1, Math.floor(Number(input.page)) || 1);
+    const pageSize = Math.max(1, Math.min(100, Math.floor(Number(input.pageSize)) || 20));
+    const result = await useAssetStore.getState().query({ page, pageSize, q: String(input.keyword || ""), kind });
+    return {
+        total: result.total, page, pageSize,
+        items: result.assets.map((asset) => ({ id: asset.id, kind: asset.kind, title: asset.title, tags: asset.tags, source: asset.source, note: asset.note, createdAt: asset.createdAt, updatedAt: asset.updatedAt, coverUrl: asset.coverUrl || undefined, content: asset.kind === "text" ? asset.data.content : undefined })),
+    };
 }
 
 async function addAsset(input: SiteToolInput) {

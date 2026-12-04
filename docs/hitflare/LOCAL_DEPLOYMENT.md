@@ -1,5 +1,7 @@
 # HitFlare 本地部署记录
 
+日常拉起本地体验服务见 [本地体验服务拉起手册](./LOCAL_SERVICE_RUNBOOK.md)。下面保留的是既有部署记录，其中直接执行 `scripts/ops/local-app.sh start` 会占用 3000，也不能代替当前启动方式。
+
 ## 当前运行方式
 
 - 项目目录：`/Users/jets2026/Documents/Codex/HitFlare`

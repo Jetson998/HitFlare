@@ -607,6 +607,7 @@ export default {
             lastFetched: "上次拉取 {{time}}",
             neverScheduled: "尚未定时拉取",
             scheduleDescription: "开启周期后，页面打开期间会按周期自动拉取所有启用的来源。",
+            coverCapacity: "封面缓存已满，新封面暂停保存。已有封面仍可使用。",
             intervals: {
                 disabled: "关闭定时",
                 minutes30: "每 30 分钟",

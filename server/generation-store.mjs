@@ -2,13 +2,13 @@ import {DatabaseSync} from "node:sqlite";
 import {join} from "node:path";
 import {mkdir} from "node:fs/promises";
 import {createHash,randomUUID} from "node:crypto";
-import {DEFAULT_TENANT_ID,transaction,assertColumns,hasUserTables} from "./storage-safety.mjs";
+import {DEFAULT_TENANT_ID,transaction,assertColumns,hasUserTables,backupBeforeMigration} from "./storage-safety.mjs";
 import {InputError} from "./catalog.mjs";
 import {safeCode, safeProviderMessage} from "./call-metadata.mjs";
 
 const hash=value=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export const GENERATION_SCHEMA={
-    tasks:["id","tenant_id","owner_user_id","request_id","input_hash","kind","payload_json","created_at","deleted_at","cancelled_at"],
+    tasks:["id","tenant_id","owner_user_id","request_id","input_hash","kind","payload_json","created_at","deleted_at","cancelled_at","list_title","list_status","list_success_count","list_fail_count","list_duration_ms","list_thumb_media_id","list_save_status","list_server_held","list_has_calls","list_channel_id","list_model","list_requested_count"],
     calls:["id","task_id","owner_user_id","input_hash","slot_index","attempt_no","retry_of","channel_id","model","host","metadata_json","created_at"],
     outputs:["id","call_id","output_index","media_id","save_status"],
     operations:["id","task_id","call_id","metadata_json","created_at"],
@@ -19,18 +19,44 @@ export async function createGenerationStore(dataDir,workspace) {
     const db=new DatabaseSync(join(dataDir,"hitflare-generations.sqlite"));
     try {
         db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL");
-        const version=db.prepare("PRAGMA user_version").get().user_version;
+        let version=db.prepare("PRAGMA user_version").get().user_version;
         if(version===0) {
             if(hasUserTables(db)) throw new Error("Unknown generation schema; refusing initialization");
             transaction(db,()=>db.exec(`
-                CREATE TABLE tasks(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,owner_user_id TEXT NOT NULL,request_id TEXT NOT NULL,input_hash TEXT NOT NULL,kind TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT NOT NULL,deleted_at TEXT,cancelled_at TEXT,UNIQUE(owner_user_id,request_id));
+                CREATE TABLE tasks(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,owner_user_id TEXT NOT NULL,request_id TEXT NOT NULL,input_hash TEXT NOT NULL,kind TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT NOT NULL,deleted_at TEXT,cancelled_at TEXT,list_title TEXT NOT NULL DEFAULT '',list_status TEXT NOT NULL DEFAULT '',list_success_count INTEGER NOT NULL DEFAULT 0,list_fail_count INTEGER NOT NULL DEFAULT 0,list_duration_ms INTEGER NOT NULL DEFAULT 0,list_thumb_media_id TEXT,list_save_status TEXT NOT NULL DEFAULT 'pending',list_server_held INTEGER NOT NULL DEFAULT 0,list_has_calls INTEGER NOT NULL DEFAULT 0,list_channel_id TEXT NOT NULL DEFAULT '',list_model TEXT NOT NULL DEFAULT '',list_requested_count INTEGER NOT NULL DEFAULT 0,UNIQUE(owner_user_id,request_id));
                 CREATE TABLE calls(id TEXT PRIMARY KEY,task_id TEXT NOT NULL REFERENCES tasks(id),owner_user_id TEXT NOT NULL,input_hash TEXT NOT NULL,slot_index INTEGER NOT NULL,attempt_no INTEGER NOT NULL,retry_of TEXT,channel_id TEXT NOT NULL,model TEXT NOT NULL,host TEXT NOT NULL,metadata_json TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(task_id,slot_index,attempt_no));
                 CREATE TABLE outputs(id TEXT PRIMARY KEY,call_id TEXT NOT NULL REFERENCES calls(id),output_index INTEGER NOT NULL,media_id TEXT,save_status TEXT NOT NULL,UNIQUE(call_id,output_index));
                 CREATE TABLE operations(id TEXT PRIMARY KEY,task_id TEXT NOT NULL REFERENCES tasks(id),call_id TEXT REFERENCES calls(id),metadata_json TEXT NOT NULL,created_at TEXT NOT NULL);
                 CREATE TABLE receipts(owner_user_id TEXT NOT NULL,event_id TEXT NOT NULL,input_hash TEXT NOT NULL,PRIMARY KEY(owner_user_id,event_id));
-                PRAGMA user_version=1;
+                PRAGMA user_version=3;
             `));
-        } else if(version!==1) throw new Error("Unknown generation version; refusing to start");
+            version=3;
+        }
+        if(version===1) {
+            assertColumns(db,{...GENERATION_SCHEMA,tasks:GENERATION_SCHEMA.tasks.slice(0,10)});
+            await backupBeforeMigration(db,dataDir,"hitflare-generations.sqlite",1,2);
+            transaction(db,()=>db.exec(`ALTER TABLE tasks ADD COLUMN list_title TEXT NOT NULL DEFAULT '';
+                ALTER TABLE tasks ADD COLUMN list_status TEXT NOT NULL DEFAULT '';
+                ALTER TABLE tasks ADD COLUMN list_success_count INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE tasks ADD COLUMN list_fail_count INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE tasks ADD COLUMN list_duration_ms INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE tasks ADD COLUMN list_thumb_media_id TEXT;
+                ALTER TABLE tasks ADD COLUMN list_save_status TEXT NOT NULL DEFAULT 'pending';
+                ALTER TABLE tasks ADD COLUMN list_server_held INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE tasks ADD COLUMN list_has_calls INTEGER NOT NULL DEFAULT 0;
+                PRAGMA user_version=2;`));
+            version=2;
+        }
+        if(version===2) {
+            assertColumns(db,{...GENERATION_SCHEMA,tasks:GENERATION_SCHEMA.tasks.slice(0,19)});
+            await backupBeforeMigration(db,dataDir,"hitflare-generations.sqlite",2,3);
+            transaction(db,()=>db.exec(`ALTER TABLE tasks ADD COLUMN list_channel_id TEXT NOT NULL DEFAULT '';
+                ALTER TABLE tasks ADD COLUMN list_model TEXT NOT NULL DEFAULT '';
+                ALTER TABLE tasks ADD COLUMN list_requested_count INTEGER NOT NULL DEFAULT 0;
+                PRAGMA user_version=3;`));
+            version=3;
+        }
+        if(version!==3) throw new Error("Unknown generation version; refusing to start");
         assertColumns(db,GENERATION_SCHEMA);
         // A server-held provider socket dies with this process. Browser-direct calls stay untouched.
         const restartedAt=new Date().toISOString();
@@ -78,7 +104,7 @@ export async function createGenerationStore(dataDir,workspace) {
             workspace.modelConfig(owner,input.channelId,input.model,input.kind);
             for(const ref of input.references) if(workspace.media(owner,ref.storageKey).mime.split("/")[0]!=="image") throw new InputError("参考图类型无效",415);
             const id=randomUUID(),now=new Date().toISOString();
-            db.prepare("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,NULL,NULL)").run(id,DEFAULT_TENANT_ID,owner,input.clientRequestId,fingerprint,input.kind,JSON.stringify(input),now);
+            db.prepare("INSERT INTO tasks(id,tenant_id,owner_user_id,request_id,input_hash,kind,payload_json,created_at) VALUES(?,?,?,?,?,?,?,?)").run(id,DEFAULT_TENANT_ID,owner,input.clientRequestId,fingerprint,input.kind,JSON.stringify(input),now);
             return detail(owner,id);
         }
         function createCall(owner,taskId,input,requestId) {
@@ -139,8 +165,21 @@ export async function createGenerationStore(dataDir,workspace) {
             const latest=[...new Map(calls.map(call=>[call.slotIndex,call])).values()],complete=latest.length===payload.requestedCount;
             const status=row.cancelled_at ? "cancelled" : latest.some(c=>["prepared","running","accepted"].includes(c.status)) || !complete ? "running" : latest.some(c=>c.status==="unknown") ? "unknown" : latest.every(c=>c.status==="succeeded") ? "succeeded" : latest.some(c=>c.status==="succeeded") ? "partial" : "failed";
             const saved=outputs.filter(o=>o.saveStatus==="saved").length,produced=outputs.length;
-            return {taskId:id,kind:row.kind,createdAt:row.created_at,status,prompt:payload.prompt,params:payload.params,references:payload.references.map(ref=>({...ref,dataUrl:workspace.mediaDto(workspace.media(owner,ref.storageKey)).url})),channelId:payload.channelId,model:payload.model,requestedCount:payload.requestedCount,calls,outputs,operations:db.prepare("SELECT metadata_json,created_at FROM operations WHERE task_id=? ORDER BY created_at").all(id).map(op=>({...JSON.parse(op.metadata_json),createdAt:op.created_at})),producedOutputCount:produced,savedOutputCount:saved,saveStatus:produced && saved===produced ? "saved" : outputs.some(o=>o.saveStatus==="failed") ? "failed" : "pending"};
+            const summary={taskId:id,kind:row.kind,createdAt:row.created_at,status,prompt:payload.prompt,params:payload.params,channelId:payload.channelId,model:payload.model,requestedCount:payload.requestedCount,successCount:produced,failCount:latest.filter(call=>["failed","unknown","cancelled"].includes(call.status)).length,durationMs:Math.max(0,...calls.map(call=>Number(call.durationMs)||0)),thumbMediaId:outputs.find(output=>output.media)?.media.id || null,saveStatus:produced && saved===produced ? "saved" : outputs.some(output=>output.saveStatus==="failed") ? "failed" : "pending",serverHeld:calls.some(call=>call.executionMode==="server"),hasCalls:calls.length>0};
+            db.prepare("UPDATE tasks SET list_title=?,list_status=?,list_success_count=?,list_fail_count=?,list_duration_ms=?,list_thumb_media_id=?,list_save_status=?,list_server_held=?,list_has_calls=?,list_channel_id=?,list_model=?,list_requested_count=? WHERE id=?").run((payload.prompt || "").trim().slice(0,18),status,summary.successCount,summary.failCount,summary.durationMs,summary.thumbMediaId,summary.saveStatus,summary.serverHeld?1:0,summary.hasCalls?1:0,payload.channelId || "",payload.model || "",payload.requestedCount || 0,id);
+            return {...summary,references:payload.references.map(ref=>({...ref,dataUrl:workspace.mediaDto(workspace.media(owner,ref.storageKey)).url})),calls,outputs,operations:db.prepare("SELECT metadata_json,created_at FROM operations WHERE task_id=? ORDER BY created_at").all(id).map(op=>({...JSON.parse(op.metadata_json),createdAt:op.created_at})),producedOutputCount:produced,savedOutputCount:saved};
         }
+        for(const row of db.prepare("SELECT id,owner_user_id FROM tasks WHERE deleted_at IS NULL AND list_status=''").all()) detail(row.owner_user_id,row.id);
+        const summaryDto=row=>({taskId:row.id,kind:row.kind,createdAt:row.created_at,status:row.list_status,prompt:row.list_title,params:{},channelId:row.list_channel_id,model:row.list_model,requestedCount:row.list_requested_count,successCount:row.list_success_count,failCount:row.list_fail_count,durationMs:row.list_duration_ms,thumbMediaId:row.list_thumb_media_id,saveStatus:row.list_save_status,serverHeld:Boolean(row.list_server_held),hasCalls:Boolean(row.list_has_calls),title:row.list_title});
+        function pageSummaries(owner,kind,{limit=50,cursor,query=""}={}) {
+            const size=Math.min(50,Math.max(1,Number(limit)||50)),needle=String(query||"").trim().toLowerCase();
+            const position=cursor?JSON.parse(Buffer.from(cursor,"base64url").toString()):null;
+            if(position && (typeof position.createdAt!=="string" || typeof position.id!=="string")) throw new InputError("历史游标无效",400);
+            const rows=db.prepare(`SELECT id,kind,created_at,list_title,list_status,list_success_count,list_fail_count,list_duration_ms,list_thumb_media_id,list_save_status,list_server_held,list_has_calls,list_channel_id,list_model,list_requested_count FROM tasks WHERE tenant_id=? AND owner_user_id=? AND kind=? AND deleted_at IS NULL AND (?='' OR lower(list_title) LIKE '%'||?||'%' OR lower(list_status) LIKE '%'||?||'%' OR lower(created_at) LIKE '%'||?||'%') AND (? IS NULL OR created_at<? OR (created_at=? AND id<?)) ORDER BY created_at DESC,id DESC LIMIT ?`).all(DEFAULT_TENANT_ID,owner,kind,needle,needle,needle,needle,position?.createdAt || null,position?.createdAt || null,position?.createdAt || null,position?.id || null,size);
+            const last=rows.at(-1);
+            return {tasks:rows.map(summaryDto),nextCursor:rows.length===size && last?Buffer.from(JSON.stringify({createdAt:last.created_at,id:last.id})).toString("base64url"):null,total:db.prepare(`SELECT COUNT(*) AS count FROM tasks WHERE tenant_id=? AND owner_user_id=? AND kind=? AND deleted_at IS NULL AND (?='' OR lower(list_title) LIKE '%'||?||'%' OR lower(list_status) LIKE '%'||?||'%' OR lower(created_at) LIKE '%'||?||'%')`).get(DEFAULT_TENANT_ID,owner,kind,needle,needle,needle,needle).count};
+        }
+        const activeSummaries=(owner,kind)=>db.prepare("SELECT id,kind,created_at,list_title,list_status,list_success_count,list_fail_count,list_duration_ms,list_thumb_media_id,list_save_status,list_server_held,list_has_calls,list_channel_id,list_model,list_requested_count FROM tasks WHERE tenant_id=? AND owner_user_id=? AND kind=? AND deleted_at IS NULL AND list_status='running'").all(DEFAULT_TENANT_ID,owner,kind).map(summaryDto);
         const list=(owner,kind)=>db.prepare("SELECT id FROM tasks WHERE tenant_id=? AND owner_user_id=? AND kind=? AND deleted_at IS NULL ORDER BY created_at DESC,id").all(DEFAULT_TENANT_ID,owner,kind).map(row=>detail(owner,row.id));
         function summaries(owner, kind) {
             const tasks = db.prepare("SELECT id, created_at, cancelled_at, payload_json FROM tasks WHERE tenant_id=? AND owner_user_id=? AND kind=? AND deleted_at IS NULL ORDER BY created_at DESC, id").all(DEFAULT_TENANT_ID, owner, kind);
@@ -218,6 +257,6 @@ export async function createGenerationStore(dataDir,workspace) {
         function mediaReferences(){const refs=[];for(const row of db.prepare("SELECT payload_json FROM tasks WHERE deleted_at IS NULL").all()) refs.push(...JSON.parse(row.payload_json).references.map(ref=>ref.storageKey));refs.push(...db.prepare("SELECT o.media_id FROM outputs o JOIN calls c ON c.id=o.call_id JOIN tasks t ON t.id=c.task_id WHERE t.deleted_at IS NULL AND o.media_id IS NOT NULL").all().map(o=>o.media_id));return refs;}
         function adminCalls(){return db.prepare("SELECT c.*,t.kind FROM calls c JOIN tasks t ON t.id=c.task_id").all().map(row=>{const {providerTaskId,...metadata}=callDto(row);return {ownerUserId:row.owner_user_id,taskType:row.kind,...metadata};});}
         function adminOperations(){return db.prepare("SELECT o.*,t.owner_user_id,t.kind,c.channel_id,c.model,c.host FROM operations o JOIN tasks t ON t.id=o.task_id LEFT JOIN calls c ON c.id=o.call_id").all().map(row=>({operationId:row.id,taskId:row.task_id,callId:row.call_id,ownerUserId:row.owner_user_id,taskType:row.kind,channelId:row.channel_id || null,model:row.model || null,baseUrlHost:row.host || null,createdAt:row.created_at,...JSON.parse(row.metadata_json)}));}
-        return {adminOperations,adminOutputCounts:()=>Object.fromEntries(db.prepare("SELECT call_id,COUNT(*) AS count FROM outputs WHERE save_status='saved' GROUP BY call_id").all().map(row=>[row.call_id,row.count])),createTask,createCall,createServerCall,observeServer,report,bindOutput,operation,detail,list,summaries,stop,mediaReferences,adminCalls,close:()=>db.close()};
+        return {adminOperations,adminOutputCounts:()=>Object.fromEntries(db.prepare("SELECT call_id,COUNT(*) AS count FROM outputs WHERE save_status='saved' GROUP BY call_id").all().map(row=>[row.call_id,row.count])),createTask,createCall,createServerCall,observeServer,report,bindOutput,operation,detail,list,summaries,pageSummaries,activeSummaries,stop,mediaReferences,adminCalls,close:()=>db.close()};
     } catch(error){db.close();throw error;}
 }

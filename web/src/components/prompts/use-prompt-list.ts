@@ -21,11 +21,19 @@ export function usePromptList({ keyword, tags, category = ALL_PROMPTS_OPTION, so
     }, [keyword]);
     const query = useInfiniteQuery({
         queryKey: ["prompts",identity, debouncedKeyword, tags, category, sourceId],
-        queryFn: ({ pageParam }) => fetchPrompts({ keyword: debouncedKeyword, tag: tags, category, sourceId, page: pageParam, pageSize: PROMPT_PAGE_SIZE }),
-        initialPageParam: 1,
-        getNextPageParam: (lastPage, pages) => (pages.reduce((total, page) => total + page.items.length, 0) < lastPage.total ? pages.length + 1 : undefined),
+        queryFn: ({ pageParam }) => fetchPrompts({ keyword: debouncedKeyword, tag: tags, category, sourceId, page: pageParam.page, pageSize: PROMPT_PAGE_SIZE, version: pageParam.version }),
+        initialPageParam: { page: 1, version: 0 },
+        getNextPageParam: (lastPage, pages) => {
+            if (lastPage.reset) return undefined;
+            const loaded = pages.reduce((total, page) => total + page.items.length, 0);
+            return loaded < lastPage.total ? { page: pages.length + 1, version: lastPage.version || 0 } : undefined;
+        },
+        refetchInterval: (current) => current.state.data?.pages.some((page) => page.preparing) ? 3000 : false,
         enabled:enabled && Boolean(identity),
     });
+    useEffect(() => {
+        if (query.data?.pages.some((page) => page.reset)) void client.resetQueries({ queryKey: ["prompts", identity, debouncedKeyword, tags, category, sourceId] });
+    }, [category, client, debouncedKeyword, identity, query.data, sourceId, tags]);
     const firstPage = query.data?.pages[0];
     return {
         query,
@@ -34,5 +42,6 @@ export function usePromptList({ keyword, tags, category = ALL_PROMPTS_OPTION, so
         categories: useMemo(() => [ALL_PROMPTS_OPTION, ...(firstPage?.categories || [])], [firstPage?.categories]),
         sources: firstPage?.sources || [],
         total: firstPage?.total || 0,
+        preparing: Boolean(firstPage?.preparing),
     };
 }

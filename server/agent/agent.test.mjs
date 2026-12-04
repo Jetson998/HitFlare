@@ -123,20 +123,19 @@ test("restart preserves content, marks interrupted calls, refuses unknown storag
 test("known v1 agent schema migrates with identity and checksum-verified backup", async t => {
     const dir = await mkdtemp(join(tmpdir(), "hitflare-agent-migrate-v1-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
-    const store = await createAgentStore(dir);
-    const thread = store.create("bill");
-    store.update("bill", thread.id, state => { state.draft.message = "保留的旧草稿"; });
-    store.close();
     const db = new DatabaseSync(join(dir, "hitflare-agent.sqlite"));
-    db.exec("ALTER TABLE threads DROP COLUMN tenant_id; ALTER TABLE assets DROP COLUMN tenant_id; ALTER TABLE preferences DROP COLUMN tenant_id; PRAGMA user_version=1;");
+    const thread = { id: randomUUID() };
+    const legacy = { storageVersion: 1, id: thread.id, userId: "bill", title: "新建创作", revision: 1, updatedAt: "2020-01-01T00:00:00.000Z", messages: [], runs: [], draft: { message: "保留的旧草稿", referenceIds: [], version: 1 } };
+    db.exec("CREATE TABLE threads(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,revision INTEGER NOT NULL,updated_at TEXT NOT NULL,document TEXT NOT NULL); CREATE TABLE assets(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,user_id TEXT NOT NULL,title TEXT NOT NULL,mime TEXT NOT NULL,bytes BLOB NOT NULL); CREATE TABLE preferences(user_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL); PRAGMA user_version=1;");
+    db.prepare("INSERT INTO threads VALUES(?,?,?,?,?)").run(thread.id, "bill", 1, legacy.updatedAt, JSON.stringify(legacy));
     db.close();
     const migrated = await createAgentStore(dir);
     assert.equal(migrated.get("bill", thread.id).draft.message, "保留的旧草稿");
     const upgraded = new DatabaseSync(join(dir, "hitflare-agent.sqlite"), { readOnly: true });
-    assert.equal(upgraded.prepare("PRAGMA user_version").get().user_version, 2);
+    assert.equal(upgraded.prepare("PRAGMA user_version").get().user_version, 3);
     assert.equal(upgraded.prepare("SELECT tenant_id FROM threads WHERE id=?").get(thread.id).tenant_id, "default");
     upgraded.close();
-    const backup = await restoreMigrationBackup(join(dir, "schema-backups", "hitflare-agent.sqlite-v1-to-v2"), join(dir, "restored"));
+    const backup = await restoreMigrationBackup(join(dir, "schema-backups", "hitflare-agent.sqlite-v1-to-v3"), join(dir, "restored"));
     const original = new DatabaseSync(backup, { readOnly: true });
     assert.equal(original.prepare("PRAGMA user_version").get().user_version, 1); original.close();
     migrated.close();

@@ -235,12 +235,12 @@ test("known v1 reverse-prompt tasks migrate without replacing task identity or i
     const task = store.create("bill", { requestId: randomUUID(), inputHash: "old-input", modelValue: config.modelValue, modelLabel: config.modelLabel, apiFormat: "openai", imageName: "旧图.png", imageMime: "image/png", imageHash: createHash("sha256").update(png).digest("hex"), imageWidth: 1, imageHeight: 1, imageBytes: png }).state;
     store.close(); store = undefined;
     const db = new DatabaseSync(join(dir, "hitflare-reverse-prompt.sqlite"));
-    db.exec("ALTER TABLE reverse_prompt_tasks DROP COLUMN tenant_id; PRAGMA user_version=1;"); db.close();
+    db.exec("ALTER TABLE reverse_prompt_tasks DROP COLUMN list_text; ALTER TABLE reverse_prompt_tasks DROP COLUMN tenant_id; PRAGMA user_version=1;"); db.close();
     store = await createReversePromptStore(dir);
     assert.equal(store.get("bill", task.id).source.name, "旧图.png");
     assert.deepEqual(store.image("bill", task.id).bytes, png);
     const current = new DatabaseSync(join(dir, "hitflare-reverse-prompt.sqlite"), { readOnly: true });
-    assert.equal(current.prepare("PRAGMA user_version").get().user_version, 2);
+    assert.equal(current.prepare("PRAGMA user_version").get().user_version, 3);
     assert.equal(current.prepare("SELECT tenant_id FROM reverse_prompt_tasks WHERE id=?").get(task.id).tenant_id, "default");
     current.close();
     const restored = new DatabaseSync(await restoreMigrationBackup(join(dir, "schema-backups", "hitflare-reverse-prompt.sqlite-v1-to-v2"), join(dir, "restored")), { readOnly: true });
@@ -264,6 +264,7 @@ test("storage restart is interrupted, snapshots omit image bytes, pagination sur
     assert.deepEqual(store.image("A", tasks[0].id).bytes, png);
     const preview = { version: 1, styleProfile: { medium: "摄影" }, promptText: "重启前草稿", updatedAt: new Date().toISOString() };
     store.update("A", tasks[1].id, task => { task.observationPreview = preview; });
+    assert.equal(store.list("A", { limit: 9 }).tasks.find(task => task.id === tasks[1].id).text, "重启前草稿");
     store.close(); store = await createReversePromptStore(dir);
     assert.equal(store.get("A", tasks[1].id).status, "interrupted");
     assert.deepEqual(store.get("A", tasks[1].id).observationPreview, preview);
@@ -279,7 +280,7 @@ test("diagnostics storage has its own version and refuses unknown diagnostic pay
     store.close(); store = undefined;
     const path = join(dir, "hitflare-reverse-prompt.sqlite");
     const db = new DatabaseSync(path);
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 2);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 3);
     assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='reverse_prompt_task_diagnostics'").get().name, "reverse_prompt_task_diagnostics");
     db.prepare("UPDATE reverse_prompt_task_diagnostics SET diagnostics_json=? WHERE task_id=?").run(JSON.stringify({ version: 99, modelCallCount: 1 }), created.id);
     db.close();
@@ -300,7 +301,7 @@ test("unknown observation preview versions are refused without overwriting the s
     t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true }); });
     await assert.rejects(createReversePromptStore(dir), /task data is damaged/);
     assert.equal(db.prepare("SELECT preview_json FROM reverse_prompt_task_previews WHERE task_id=?").get(task.id).preview_json, raw);
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 2);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 3);
 });
 
 test("model transport sends image once, handles split SSE, rejects incomplete output and hides upstream secrets", async t => {

@@ -8,13 +8,13 @@ type PlanEdit = { plan: CreativePlan; version: number };
 export type ImageRun = { threadId: string; itemId: string; taskId: string };
 type State = {
     owner: string; panelOpen: boolean; view: "chat" | "history"; activeId: string;
-    threads: CreativeSummary[]; snapshots: Record<string, CreativeSnapshot>; drafts: Record<string, Draft>;
+    threads: CreativeSummary[]; threadCursor: string | null; snapshots: Record<string, CreativeSnapshot>; drafts: Record<string, Draft>;
     edits: Record<string, PlanEdit>; assets: Record<string, CreativeReference>; sending: Record<string, boolean>; retrying: Record<string, boolean>;
     imageRun: ImageRun | null; ready: boolean; error: string; openingId: string;
     open: () => void; close: () => void; toggle: () => void;
     watch: (owner: string) => () => void;
     reconnect: () => void;
-    init: (owner: string) => Promise<void>; refresh: () => Promise<void>; load: (id: string) => Promise<void>;
+    init: (owner: string) => Promise<void>; refresh: () => Promise<void>; searchThreads: (query: string) => Promise<void>; load: (id: string) => Promise<void>;
     select: (id: string) => Promise<void>; newThread: () => Promise<string>;
     accept: (snapshot: CreativeSnapshot) => void; updateDraft: (id: string, patch: Partial<Draft>) => void;
     saveDraft: (id: string) => Promise<void>; send: (id: string) => Promise<void>; retry: (id: string, turnId: string) => Promise<void>;
@@ -25,12 +25,22 @@ type State = {
 let stopWatching: (() => void) | null = null;
 let reconnect: (() => void) | null = null;
 let epoch = 0;
+let threadQuery = "";
+let listEpoch = 0;
+const threadPath = (cursor = "") => `threads?limit=50${threadQuery ? `&q=${encodeURIComponent(threadQuery)}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
 const saves = new Map<string, Promise<void>>();
 const pendingSend = new Map<string, { requestId: string; draftVersion: number; message: string; referenceIds: string[]; agent: CreativeAgentConfig }>();
 const pendingRetry = new Map<string, { requestId: string; agent: CreativeAgentConfig }>();
 const rejected = (error: unknown) => error instanceof CreativeApiError && (error.status < 500 || error.status === 503);
-const initial = { owner: "", panelOpen: false, view: "chat" as const, activeId: "", threads: [], snapshots: {}, drafts: {}, edits: {}, assets: {}, sending: {}, retrying: {}, imageRun: null, ready: false, error: "", openingId: "" };
+const olderRequests = new Set<string>();
+const initial = { owner: "", panelOpen: false, view: "chat" as const, activeId: "", threads: [], threadCursor: null as string | null, snapshots: {}, drafts: {}, edits: {}, assets: {}, sending: {}, retrying: {}, imageRun: null, ready: false, error: "", openingId: "" };
 const sameDraft = (left: Draft | undefined, right: CreativeDraft) => Boolean(left && left.message === right.message && JSON.stringify(left.referenceIds) === JSON.stringify(right.referenceIds));
+function mergeThreads(primary: CreativeSummary[], loaded: CreativeSummary[], active: CreativeSummary[]) {
+    const map = new Map<string, CreativeSummary>();
+    for (const item of [...loaded, ...primary]) map.set(item.id, item);
+    for (const item of active) map.set(item.id, item);
+    return [...map.values()].sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
+}
 
 function currentAgentConfig(): CreativeAgentConfig {
     const config = useConfigStore.getState().config;
@@ -50,6 +60,7 @@ export const useCreativeAgentStore = create<State>((set, get) => ({
     reconnect: () => reconnect?.(),
     init: async owner => {
         if (get().owner === owner) return get().refresh();
+        threadQuery = "";
         const currentEpoch = ++epoch;
         set({ ...initial, owner, panelOpen: get().panelOpen });
         try { await get().refresh(); } catch (error) { if (currentEpoch === epoch) set({ owner: "" }); throw error; }
@@ -85,8 +96,15 @@ export const useCreativeAgentStore = create<State>((set, get) => ({
                     if (!current() || get().owner !== owner) return;
                     const data = JSON.parse((event as MessageEvent).data);
                     if (data.userId !== owner) return;
-                    void get().refresh().catch(report);
-                    if (get().snapshots[data.threadId] || data.threadId === get().activeId) void get().load(data.threadId).catch(report);
+                    if (data.thread) set(state => ({ threads: mergeThreads([data.thread], state.threads, []) }));
+                    else if (!data.meta) void get().refresh().catch(report);
+                    if (data.meta) {
+                        set(state => {
+                            const current = state.snapshots[data.threadId];
+                            if (!current || !data.thread) return {};
+                            return { snapshots: { ...state.snapshots, [data.threadId]: { ...current, thread: { ...current.thread, title: data.thread.title, revision: data.thread.revision, updatedAt: data.thread.updatedAt } } } };
+                        });
+                    } else if (get().snapshots[data.threadId] || data.threadId === get().activeId) void get().load(data.threadId).catch(report);
                 });
             })().catch(report);
         };
@@ -105,12 +123,12 @@ export const useCreativeAgentStore = create<State>((set, get) => ({
         return stop;
     },
     refresh: async () => {
-        const owner = get().owner; const currentEpoch = epoch; if (!owner) return;
-        const list = await creativeRequest<{ threads: CreativeSummary[]; selectedThreadId: string }>(owner, "threads");
+        const owner = get().owner; const currentEpoch = epoch; const requestEpoch = ++listEpoch; if (!owner) return;
+        const list = await creativeRequest<{ threads: CreativeSummary[]; nextCursor: string | null; active: CreativeSummary[]; selectedThreadId: string }>(owner, threadPath());
         const config = await creativeRequest<{ protocolVersion: number }>(owner, "config");
-        if (get().owner !== owner || currentEpoch !== epoch) return;
+        if (get().owner !== owner || currentEpoch !== epoch || requestEpoch !== listEpoch) return;
         if (config.protocolVersion !== 1) throw new Error("创作 Agent 协议已更新，请刷新页面");
-        set({ threads: list.threads, ready: true });
+        set(state => ({ threads: threadQuery ? list.threads : mergeThreads(list.threads, state.threads, list.active), threadCursor: list.nextCursor, ready: true }));
         if (!get().activeId) {
             const id = list.threads.find(thread => thread.id === list.selectedThreadId)?.id || list.threads[0]?.id;
             if (id) { set({ activeId: id }); await get().load(id); }
@@ -118,9 +136,30 @@ export const useCreativeAgentStore = create<State>((set, get) => ({
         const newest = list.threads[0]?.id;
         if (newest && !get().snapshots[newest]) void get().load(newest);
     },
+    searchThreads: async query => {
+        threadQuery = query.trim();
+        await get().refresh();
+    },
+    loadMoreThreads: async () => {
+        const cursor = get().threadCursor; if (!cursor) return;
+        const owner = get().owner; const requestEpoch = listEpoch;
+        const page = await creativeRequest<{ threads: CreativeSummary[]; nextCursor: string | null; reset?: boolean }>(owner, threadPath(cursor));
+        if (get().owner !== owner || requestEpoch !== listEpoch) return;
+        if (page.reset) { set({ threadCursor: null }); await get().refresh(); return; }
+        set(state => ({ threads: threadQuery ? [...state.threads, ...page.threads.filter(item => !state.threads.some(known => known.id === item.id))] : mergeThreads(state.threads, page.threads, []), threadCursor: page.nextCursor }));
+    },
     accept: snapshot => {
-        if (snapshot.thread.userId !== get().owner || snapshot.protocolVersion !== 1) return;
+        if (snapshot.thread.userId && snapshot.thread.userId !== get().owner) return;
+        if (snapshot.protocolVersion !== 1) return;
         const id = snapshot.thread.id; const previous = get().snapshots[id];
+        if (snapshot.metaOnly) {
+            set(state => ({
+                threads: state.threads.map(item => item.id === id ? { ...item, title: snapshot.thread.title, revision: snapshot.thread.revision, updatedAt: snapshot.thread.updatedAt } : item),
+                snapshots: previous ? { ...state.snapshots, [id]: { ...previous, thread: { ...previous.thread, title: snapshot.thread.title, revision: snapshot.thread.revision, updatedAt: snapshot.thread.updatedAt, draft: snapshot.thread.draft || previous.thread.draft } } } : state.snapshots,
+            }));
+            return;
+        }
+        if (snapshot.thread.userId !== get().owner) return;
         if (previous && previous.thread.revision > snapshot.thread.revision) return;
         set(state => ({
             snapshots: { ...state.snapshots, [id]: snapshot },
@@ -130,8 +169,24 @@ export const useCreativeAgentStore = create<State>((set, get) => ({
     },
     load: async id => {
         const owner = get().owner; const currentEpoch = epoch;
-        const snapshot = await creativeRequest<CreativeSnapshot>(owner, `threads/${id}`);
+        const snapshot = await creativeRequest<CreativeSnapshot>(owner, `threads/${id}?limit=20`);
         if (get().owner === owner && currentEpoch === epoch) get().accept(snapshot);
+    },
+    loadOlder: async id => {
+        const current = get().snapshots[id]; const before = current?.nextBefore; if (!before || olderRequests.has(id)) return false;
+        olderRequests.add(id);
+        const owner = get().owner;
+        try {
+            const page = await creativeRequest<CreativeSnapshot>(owner, `threads/${id}?limit=20&before=${before}`);
+            if (get().owner !== owner) return false;
+            set(state => {
+                const existing = state.snapshots[id]?.thread.messages || [];
+                const known = new Set(existing.map(item => item.itemId));
+                const added = page.thread.messages.filter(item => !known.has(item.itemId));
+                return { snapshots: { ...state.snapshots, [id]: { ...page, thread: { ...page.thread, messages: [...added, ...existing] } } } };
+            });
+            return true;
+        } finally { olderRequests.delete(id); }
     },
     select: async id => {
         const known = Boolean(get().snapshots[id]);

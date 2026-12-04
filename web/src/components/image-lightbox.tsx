@@ -36,23 +36,16 @@ function useViewportNarrow() {
 
 const iconButton = "grid size-10 place-items-center rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-40";
 
-function matchAsset(spec?: LightboxAsset) {
+async function matchAsset(spec?: LightboxAsset) {
     if (!spec) return undefined;
-    const assets = useAssetStore.getState().assets;
-    if (spec.savedId) {
-        const saved = assets.find(asset => asset.id === spec.savedId);
-        if (saved) return saved;
-    }
-    return assets.find(asset => asset.metadata?.assetKey === spec.key);
-}
-
-async function ensureLoaded() {
-    if (!useAssetStore.getState().hydrated) await useAssetStore.getState().load().catch(() => {});
+    if (spec.savedId) return useAssetStore.getState().find(spec.savedId).catch(() => undefined);
+    const page = await useAssetStore.getState().query({ assetKey: spec.key, pageSize: 1 }).catch(() => undefined);
+    const found = page?.assets[0];
+    return found ? useAssetStore.getState().find(found.id).catch(() => found) : undefined;
 }
 
 export function ImageLightbox({ images, index, onIndex, onClose, variant = "heavy" }: { images: LightboxImage[]; index: number; onIndex: (index: number) => void; onClose: () => void; variant?: "light" | "heavy" }) {
     const { message } = App.useApp();
-    const assets = useAssetStore(state => state.assets);
     const [busy, setBusy] = useState(false);
     const [rotation, setRotation] = useState(0);
     const [zoom, setZoom] = useState(1);
@@ -65,9 +58,14 @@ export function ImageLightbox({ images, index, onIndex, onClose, variant = "heav
     const count = images.length;
     const heavy = variant === "heavy";
     const narrow = useViewportNarrow();
-    const saved = !current?.asset ? undefined : current.asset.savedId ? assets.find(asset => asset.id === current.asset?.savedId) || assets.find(asset => asset.metadata?.assetKey === current.asset?.key) : assets.find(asset => asset.metadata?.assetKey === current.asset?.key);
+    const [saved, setSaved] = useState<Awaited<ReturnType<typeof matchAsset>>>(undefined);
     const favorite = saved?.metadata?.favorite === true;
-    useEffect(() => { if (heavy) void ensureLoaded(); }, [heavy]);
+    useEffect(() => {
+        if (!heavy || !current?.asset) { setSaved(undefined); return; }
+        let stop = false;
+        void matchAsset(current.asset).then(asset => { if (!stop) setSaved(asset); });
+        return () => { stop = true; };
+    }, [heavy, current?.id, current?.asset?.key, current?.asset?.savedId]);
     useEffect(() => { setRotation(0); setZoom(1); setFlipX(false); setFlipY(false); setOffset({ x: 0, y: 0 }); }, [current?.id]);
     useEffect(() => {
         const onKey = (event: KeyboardEvent) => {
@@ -101,18 +99,16 @@ export function ImageLightbox({ images, index, onIndex, onClose, variant = "heav
     const saveAsset = async (markFavorite?: boolean) => {
         const spec = current.asset;
         if (!spec) throw new Error("这张图片还不能存入资产");
-        await ensureLoaded();
-        const existing = matchAsset(spec);
+        const existing = await matchAsset(spec);
         if (existing) return { asset: existing, created: false };
         try {
             const id = await addImageToAssets(
                 { url: spec.url, storageKey: spec.storageKey, width: spec.width, height: spec.height, bytes: spec.bytes, mimeType: spec.mimeType },
                 { title: spec.title, source: spec.source, origin: "generated", metadata: { ...spec.metadata, assetKey: spec.key, ...(markFavorite ? { favorite: true } : {}) } },
             );
-            return { asset: useAssetStore.getState().assets.find(asset => asset.id === id) || matchAsset(spec), created: true };
+            return { asset: await useAssetStore.getState().find(id), created: true };
         } catch (error) {
-            await ensureLoaded();
-            const raced = matchAsset(spec);
+            const raced = await matchAsset(spec);
             if (raced) return { asset: raced, created: false };
             throw error;
         }
@@ -123,16 +119,17 @@ export function ImageLightbox({ images, index, onIndex, onClose, variant = "heav
         try { await work(); } catch (error) { message.error(error instanceof Error ? error.message : "操作失败"); } finally { setBusy(false); }
     };
     const toggleFavorite = () => run(async () => {
-        await ensureLoaded();
-        const existing = matchAsset(current.asset);
+        const existing = await matchAsset(current.asset);
         if (existing) {
             const next = existing.metadata?.favorite !== true;
             await useAssetStore.getState().updateAsset(existing.id, { metadata: { ...existing.metadata, favorite: next } });
+            setSaved({ ...existing, metadata: { ...existing.metadata, favorite: next } });
             message.success(next ? "已收藏" : "已取消收藏");
             return;
         }
         const savedAsset = await saveAsset(true);
         if (savedAsset.asset && savedAsset.asset.metadata?.favorite !== true) await useAssetStore.getState().updateAsset(savedAsset.asset.id, { metadata: { ...savedAsset.asset.metadata, favorite: true } });
+        if (savedAsset.asset) setSaved({ ...savedAsset.asset, metadata: { ...savedAsset.asset.metadata, favorite: true } });
         message.success("已收藏");
     });
     const storeAsset = () => run(async () => {

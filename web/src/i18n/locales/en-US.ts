@@ -619,6 +619,7 @@ export default {
             lastFetched: "Last fetched {{time}}",
             neverScheduled: "No scheduled fetch yet",
             scheduleDescription: "When enabled, all active sources are fetched on this interval while the page is open.",
+            coverCapacity: "Cover cache is full. New covers are paused. Existing covers remain available.",
             intervals: {
                 disabled: "Disabled",
                 minutes30: "Every 30 minutes",

@@ -13,9 +13,9 @@ type WorkbenchActionBarProps = {
     };
 };
 
-export function WorkbenchActionBar({ controls, action, ink = false }: WorkbenchActionBarProps & { ink?: boolean }) {
+export function WorkbenchActionBar({ controls, action, ink = false, className }: WorkbenchActionBarProps & { ink?: boolean; className?: string }) {
     return (
-        <div className="mt-auto space-y-3 pt-6">
+        <div className={["mt-auto space-y-3 pt-6", className].filter(Boolean).join(" ")}>
             {controls}
             <Button
                 type={action.danger || ink ? "default" : "primary"}

@@ -27,7 +27,9 @@ export async function createGeneration(kind:"image"|"video",config:AiConfig,prom
     return (await generationRequest<{task:GenerationTask}>("","POST",{clientRequestId:crypto.randomUUID(),kind,channelId:channel.id,model:modelOptionName(model),prompt,requestedCount,params,references:references.map(({id,name,type,storageKey})=>({id,name,type,storageKey}))})).task;
 }
 export const listGenerations=async(kind:"image"|"video")=>(await generationRequest<{tasks:GenerationTask[]}>(`?kind=${kind}`)).tasks;
-export const listGenerationSummaries=async(kind:"image"|"video")=>(await generationRequest<{tasks:GenerationSummary[]}>(`?kind=${kind}&summary=1`)).tasks;
+export const listGenerationSummaries=async(kind:"image"|"video",query="")=>(await generationRequest<{tasks:GenerationSummary[];nextCursor:string|null;total:number}>(`?kind=${kind}&summary=1&limit=50${query?`&q=${encodeURIComponent(query)}`:""}`));
+export const moreGenerationSummaries=async(kind:"image"|"video",cursor:string,query="")=>generationRequest<{tasks:GenerationSummary[];nextCursor:string|null;total:number}>(`?kind=${kind}&summary=1&limit=50&cursor=${encodeURIComponent(cursor)}${query?`&q=${encodeURIComponent(query)}`:""}`);
+export const activeGenerationSummaries=async(kind:"image"|"video")=>(await generationRequest<{tasks:GenerationSummary[]}>(`?kind=${kind}&active=1`)).tasks;
 export const readGeneration=async(id:string)=>(await generationRequest<{task:GenerationTask}>(`/${id}`)).task;
 
 export function generationCallError(call: GenerationCall) {

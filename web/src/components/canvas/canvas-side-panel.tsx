@@ -1,5 +1,5 @@
 import { useUserStore } from "@/stores/use-user-store";
-import { memo, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { App, Empty, Input, Popconfirm, Select, Spin, Tag } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, Check, ChevronRight, Download, Eye, FileText, Image as ImageIcon, ListChecks, Music2, Plus, Search, Settings2, Square, Trash2, Type, Video } from "lucide-react";
@@ -11,7 +11,7 @@ import { exportCanvasNodes } from "@/lib/canvas/canvas-export";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { cn } from "@/lib/utils";
 import { PromptDetailDialog } from "@/components/prompts/prompt-detail-dialog";
-import { fetchSourcePrompts, type Prompt } from "@/services/api/prompts";
+import { fetchPromptDetail, fetchSourcePrompts, type Prompt } from "@/services/api/prompts";
 import { uploadMediaFile } from "@/services/file-storage";
 import { uploadImage } from "@/services/image-storage";
 import { addImageToAssets, addMediaToAssets } from "@/services/asset-library";
@@ -315,22 +315,18 @@ function buildInsertPayload(asset: Asset): InsertAssetPayload {
 const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }: { onInsert: (payload: InsertAssetPayload) => void; theme: CanvasTheme }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
-    const assets = useAssetStore((state) => state.assets);
     const removeAsset = useAssetStore((state) => state.removeAsset);
     const [keyword, setKeyword] = useState("");
     const [tagFilter, setTagFilter] = useState<string>("all");
     const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
     const [uploading, setUploading] = useState(false);
+    const [rows, setRows] = useState<Asset[]>([]);
+    const [allTags, setAllTags] = useState<string[]>([]);
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const reload = () => useAssetStore.getState().query({ page: 1, pageSize: 50, q: keyword, tag: tagFilter === "all" ? "" : tagFilter }).then(page => { setRows(page.assets); setAllTags((page.tags || []).slice(0, 20)); }).catch(() => {});
+    useEffect(() => { const timer = setTimeout(() => void reload(), 200); return () => clearTimeout(timer); }, [keyword, tagFilter]);
 
-    const allTags = useMemo(() => Array.from(new Set(assets.flatMap((asset) => asset.tags || []))).slice(0, 20), [assets]);
-
-    const filtered = useMemo(() => {
-        const query = keyword.trim().toLowerCase();
-        return assets.filter((asset) => (tagFilter === "all" || (asset.tags || []).includes(tagFilter)) && (!query || [asset.title, ...(asset.tags || [])].join(" ").toLowerCase().includes(query)));
-    }, [assets, keyword, tagFilter]);
-
-    const groups = useMemo(() => ASSET_GROUPS.map((group) => ({ ...group, items: filtered.filter((asset) => asset.kind === group.kind) })).filter((group) => group.items.length > 0), [filtered]);
+    const groups = useMemo(() => ASSET_GROUPS.map((group) => ({ ...group, items: rows.filter((asset) => asset.kind === group.kind) })).filter((group) => group.items.length > 0), [rows]);
 
     const handleFiles = async (fileList: FileList | null) => {
         const files = Array.from(fileList || []);
@@ -351,7 +347,7 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }: { onI
                     added += 1;
                 }
             }
-            if (added) message.success(t("canvas.sidePanel.addedAssets", { count: added }));
+            if (added) { message.success(t("canvas.sidePanel.addedAssets", { count: added })); void reload(); }
             else message.warning(t("canvas.sidePanel.mediaOnly"));
         } catch (error) {
             console.error(error);
@@ -411,7 +407,7 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }: { onI
                                     {isCollapsed ? null : (
                                         <div className="grid grid-cols-2 gap-2 px-1 pb-2 pt-1">
                                             {group.items.map((asset) => (
-                                                <AssetCard key={asset.id} asset={asset} theme={theme} onInsert={() => onInsert(buildInsertPayload(asset))} onRemove={async()=>{try{await removeAsset(asset.id);message.success(t("canvas.sidePanel.assetRemoved"));}catch(error){message.error(error instanceof Error ? error.message : "资产删除失败");}}} />
+                                                <AssetCard key={asset.id} asset={asset} theme={theme} onInsert={() => void (asset.kind === "text" || asset.summary ? useAssetStore.getState().find(asset.id) : Promise.resolve(asset)).then(full => full && onInsert(buildInsertPayload(full))).catch(error => message.error(error instanceof Error ? error.message : "资产读取失败"))} onRemove={async()=>{try{await removeAsset(asset.id);setRows(current => current.filter(item => item.id !== asset.id));message.success(t("canvas.sidePanel.assetRemoved"));}catch(error){message.error(error instanceof Error ? error.message : "资产删除失败");}}} />
                                             ))}
                                         </div>
                                     )}
@@ -459,7 +455,7 @@ function AssetCover({ asset }: { asset: Asset }) {
     if (asset.kind === "text") return <div className="size-full overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{asset.data.content}</div>;
     if (asset.kind === "video") {
         if (asset.coverUrl) return <img src={asset.coverUrl} alt="" className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" />;
-        return <video src={`${asset.data.url}#t=0.1`} muted playsInline preload="metadata" className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" />;
+        return <div className="flex size-full items-center justify-center"><Video className="size-7 opacity-70" /></div>;
     }
     if (asset.kind === "audio") return <div className="flex size-full items-center justify-center"><Music2 className="size-7 opacity-70" /></div>;
     return <img src={asset.coverUrl || asset.data.dataUrl} alt="" className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" />;
@@ -535,18 +531,15 @@ function PromptSourceGroup({
 }) {
     const { t } = useTranslation();
     // Cache a source after its first expansion to avoid repeated requests; search results also need the data for counts.
+    const { message } = App.useApp();
     const identity=useUserStore(state=>state.user?.sessionId);
     const showResults = open || !!keyword.trim();
-    const query = useQuery({ queryKey: ["side-panel-prompts",identity, sourceId], queryFn: () => fetchSourcePrompts(sourceId), enabled: showResults, staleTime: 1000 * 60 * 60 });
+    const query = useQuery({ queryKey: ["side-panel-prompts",identity, sourceId, keyword], queryFn: () => fetchSourcePrompts(sourceId, keyword), enabled: showResults, staleTime: 1000 * 60 * 60 });
+    const loadPrompt = async (item: Prompt) => item.prompt ? item : fetchPromptDetail(item.sourceId, item.id);
+    const viewPrompt = async (item: Prompt) => { try { onView(await loadPrompt(item)); } catch (error) { message.error(error instanceof Error ? error.message : "灵感详情读取失败"); } };
+    const insertPrompt = async (item: Prompt) => { try { const detail = await loadPrompt(item); onInsert({ kind: "text", content: detail.prompt, title: detail.title }); } catch (error) { message.error(error instanceof Error ? error.message : "灵感详情读取失败"); } };
 
-    const filtered = useMemo(() => {
-        const items = query.data || [];
-        const q = keyword.trim().toLowerCase();
-        if (!q) return items;
-        return items.filter((item) => [item.title, item.prompt, ...item.tags].join(" ").toLowerCase().includes(q));
-    }, [query.data, keyword]);
-
-    const insertPrompt = (item: Prompt) => onInsert({ kind: "text", content: item.prompt, title: item.title });
+    const filtered = query.data || [];
 
     return (
         <div>
@@ -569,7 +562,7 @@ function PromptSourceGroup({
                     ) : filtered.length ? (
                         <div className="space-y-1.5">
                             {filtered.map((item) => (
-                                <PromptRow key={item.id} item={item} theme={theme} onInsert={() => insertPrompt(item)} onView={() => onView(item)} />
+                                <PromptRow key={item.id} item={item} theme={theme} onInsert={() => void insertPrompt(item)} onView={() => void viewPrompt(item)} />
                             ))}
                         </div>
                     ) : (
@@ -594,7 +587,7 @@ function PromptRow({ item, theme, onInsert, onView }: { item: Prompt; theme: Can
             )}
             <button type="button" onClick={onView} className="min-w-0 flex-1 text-left">
                 <div className="truncate text-sm font-medium leading-snug">{item.title}</div>
-                <div className="mt-0.5 truncate text-xs leading-snug opacity-50">{item.prompt}</div>
+                <div className="mt-0.5 truncate text-xs leading-snug opacity-50">{item.preview || item.prompt}</div>
             </button>
             <div className="flex shrink-0 flex-col items-center gap-0.5">
                 <button type="button" onClick={onView} className="grid size-6 place-items-center rounded-md opacity-60 transition hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10" aria-label={t("canvas.sidePanel.viewDetails")} title={t("canvas.sidePanel.viewDetails")}>

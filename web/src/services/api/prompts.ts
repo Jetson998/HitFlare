@@ -48,43 +48,49 @@ export type PromptSourceRefreshSummary = {
 
 type ServerPrompt = RawPrompt & {category:string;sourceId:string;cover_url:string;created_at:string;template_id?:string};
 const asPrompt=(item:ServerPrompt):Prompt=>({...item,coverUrl:item.cover_url,createdAt:item.created_at,githubUrl:"",sourceId:item.sourceId,templateId:item.template_id});
-async function loadInspirationItems() {
+type InspirationPage = { items: ServerPrompt[]; tags: string[]; categories: string[]; sources: { id: string; name: string }[]; total: number; sections?: PromptSection[]; version?: number; reset?: boolean; preparing?: boolean };
+async function queryInspirations(query: URLSearchParams) {
     const identity = sessionIdentity();
-    const records = await managementRequest<ServerPrompt[]>("inspirations");
+    const page = await managementRequest<InspirationPage>(`inspirations?${query}`);
     if (sessionIdentity() !== identity) throw new Error("登录账号已改变");
-    return records.map(asPrompt);
+    return { ...page, items: page.items.map(asPrompt), sections: page.sections?.map(section => ({ ...section, items: (section.items as unknown as ServerPrompt[]).map(asPrompt) })) };
 }
-export async function fetchPrompts({keyword="",tag=[],category=ALL_PROMPTS_OPTION,sourceId=ALL_PROMPTS_OPTION,page=1,pageSize=20}:{keyword?:string;tag?:string[];category?:string;sourceId?:string;page?:number;pageSize?:number}={}):Promise<PromptListResponse> {
-    const identity=sessionIdentity();
-    const [items,{sources}]=await Promise.all([loadInspirationItems(),managementRequest<{sources:{id:string;name:string}[]}>("inspiration-sources")]);
-    if(sessionIdentity()!==identity)throw new Error("登录账号已改变");
-    const normalizedKeyword=keyword.trim().toLowerCase();
-    const withoutTagFilter=filterPrompts(items,{keyword:normalizedKeyword,category,sourceId,tags:[]});
-    const filtered=filterPrompts(items,{keyword:normalizedKeyword,category,sourceId,tags:tag});
-    const size=Math.max(1,Math.min(100,pageSize)),start=(Math.max(1,page)-1)*size;
-    return {items:filtered.slice(start,start+size),tags:collectTags(withoutTagFilter),categories:Array.from(new Set(items.map(item=>item.category))),sources,total:filtered.length};
+export async function fetchPrompts({keyword="",tag=[],category=ALL_PROMPTS_OPTION,sourceId=ALL_PROMPTS_OPTION,page=1,pageSize=20,version=0}:{keyword?:string;tag?:string[];category?:string;sourceId?:string;page?:number;pageSize?:number;version?:number}={}):Promise<PromptListResponse & { version?: number; reset?: boolean; preparing?: boolean }> {
+    const query = new URLSearchParams({ keyword, category, sourceId, page: String(page), pageSize: String(pageSize), tags: tag.join(",") });
+    if (page > 1 && version) query.set("version", String(version));
+    const result = await queryInspirations(query);
+    return { items: result.items, tags: result.tags, categories: result.categories, sources: result.sources, total: result.total, version: result.version, reset: result.reset, preparing: result.preparing };
 }
 const PROMPT_SECTION_PREVIEW = 24;
-export async function fetchPromptSections(keyword = ""): Promise<{ total: number; sections: PromptSection[] }> {
-    const items = await loadInspirationItems();
-    const filtered = filterPrompts(items, { keyword: keyword.trim().toLowerCase(), category: ALL_PROMPTS_OPTION, sourceId: ALL_PROMPTS_OPTION, tags: [] });
-    const grouped = new Map<string, Prompt[]>();
-    for (const item of filtered) {
-        const bucket = grouped.get(item.category);
-        if (bucket) bucket.push(item);
-        else grouped.set(item.category, [item]);
-    }
-    const sections = Array.from(new Set(items.map((item) => item.category))).flatMap((name) => {
-        const list = grouped.get(name);
-        if (!list?.length) return [];
-        return [{ name, total: list.length, items: list.slice(0, PROMPT_SECTION_PREVIEW) }];
-    });
-    sections.sort((a, b) => sectionRank(a.name) - sectionRank(b.name));
-    return { total: filtered.length, sections };
+export async function fetchPromptSections(keyword = ""): Promise<{ total: number; sections: PromptSection[]; preparing?: boolean }> {
+    const result = await queryInspirations(new URLSearchParams({ keyword, overview: "1", page: "1", pageSize: "1" }));
+    const sections = [...(result.sections || [])].sort((a, b) => sectionRank(a.name) - sectionRank(b.name));
+    return { total: result.total, sections, preparing: result.preparing };
 }
-export async function fetchSourcePrompts(sourceId:string):Promise<Prompt[]> {
-    if(isCurrentUserAdmin())return (await managementRequest<{items:ServerPrompt[]}>(`admin/inspiration-sources/${encodeURIComponent(sourceId)}/items`)).items.map(asPrompt);
-    return (await managementRequest<ServerPrompt[]>("inspirations")).filter(item=>item.sourceId===sourceId).map(asPrompt);
+export async function fetchPromptDetail(sourceId: string, id: string) {
+    const page = await managementRequest<{ item: ServerPrompt }>(`inspirations/${encodeURIComponent(sourceId)}/${encodeURIComponent(id)}`);
+    return asPrompt(page.item);
+}
+export async function fetchSourcePrompts(sourceId:string, keyword=""):Promise<Prompt[]> {
+    if(isCurrentUserAdmin()){
+        const items=(await managementRequest<{items:ServerPrompt[]}>(`admin/inspiration-sources/${encodeURIComponent(sourceId)}/items`)).items.map(asPrompt);
+        const needle=keyword.trim().toLowerCase();
+        return needle ? items.filter(item => [item.title, item.prompt, item.preview, ...item.tags].join(" ").toLowerCase().includes(needle)) : items;
+    }
+    const items:Prompt[]=[];
+    let page=1, version=0;
+    for(;;){
+        const result=await fetchPrompts({sourceId, keyword, page, pageSize:100, version: page>1 ? version : 0});
+        if(result.reset){items.length=0; page=1; version=0; continue;}
+        version=result.version || 0;
+        items.push(...result.items);
+        if(!result.items.length || items.length>=result.total || page>40) break;
+        page+=1;
+    }
+    return items;
+}
+export async function fetchCoverCapacity() {
+    return (await managementRequest<{covers:{paused:boolean;queued:number;failed:number}}>("admin/inspiration-sources")).covers;
 }
 export async function refreshSource(sourceId:string):Promise<PromptSourceRefreshResult> {
     requireAdminAction();const result=await managementRequest<PromptSourceRefreshResult>(`admin/inspiration-sources/${encodeURIComponent(sourceId)}/refresh`,"POST",{});

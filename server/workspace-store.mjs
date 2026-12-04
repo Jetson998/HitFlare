@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { extname, join } from "node:path";
@@ -9,7 +10,7 @@ import { InputError } from "./catalog.mjs";
 import { DEFAULT_TENANT_ID, transaction, assertColumns, backupBeforeMigration } from "./storage-safety.mjs";
 import {safeUsage} from "./call-metadata.mjs";
 import { createCredentialVault } from "./credential-vault.mjs";
-import { MANAGEMENT_SCHEMA, initializeManagement, createManagementStore } from "./management-store.mjs";
+import { MANAGEMENT_SCHEMA, INSPIRATION_ITEMS_V4, initializeManagement, createManagementStore, replaceInspirationItems, ensureInspirationListColumns, backfillInspirationSummaries } from "./management-store.mjs";
 
 export const WORKSPACE_SCHEMA={
         channels: ["id","tenant_id","owner_user_id","name","base_url","api_format","models_json","encrypted_key","created_at","updated_at"],
@@ -78,22 +79,42 @@ export async function createWorkspaceStore(dataDir, keyring = process.env.HITFLA
                 PRIMARY KEY(owner_user_id,request_id,phase));
             PRAGMA user_version=1;
         `);
-    } else if (![1,2,3].includes(version)) throw new Error("Workspace schema version is unknown; refusing to start.");
+    } else if (![1,2,3,4,5].includes(version)) throw new Error("Workspace schema version is unknown; refusing to start.");
 
     const workspaceSchema={...WORKSPACE_SCHEMA};
     if(version>=2)workspaceSchema.call_details=["call_id","metadata_json"];
-    if(version===3)Object.assign(workspaceSchema,MANAGEMENT_SCHEMA);
+    if(version>=3){const {inspiration_items,inspiration_covers,...management}=MANAGEMENT_SCHEMA;Object.assign(workspaceSchema,management);}
+    if(version>=4 && version<5)workspaceSchema.inspiration_items=INSPIRATION_ITEMS_V4;
+    if(version>=5)workspaceSchema.inspiration_items=MANAGEMENT_SCHEMA.inspiration_items;
+    if(version>=5)workspaceSchema.inspiration_covers=MANAGEMENT_SCHEMA.inspiration_covers;
     assertColumns(db,workspaceSchema);
     for (const row of db.prepare("SELECT * FROM channels WHERE encrypted_key!=''").all()) vault.decrypt(row.encrypted_key, channelIdentity(row.owner_user_id,row.id));
-    if(version!==2 && version!==3){
+    if(version<2){
         if(version===1)await backupBeforeMigration(db,dataDir,"hitflare-workspace.sqlite",1,2);
         transaction(db,()=>db.exec("CREATE TABLE call_details(call_id TEXT PRIMARY KEY REFERENCES model_calls(id),metadata_json TEXT NOT NULL); PRAGMA user_version=2;"));
     }
-    if(version!==3){
+    if(version<3){
         if(version!==0)await backupBeforeMigration(db,dataDir,"hitflare-workspace.sqlite",2,3);
         transaction(db,()=>{initializeManagement(db, seedItems);db.exec("PRAGMA user_version=3");});
     }
-    const management = createManagementStore(db,sourceFetch);
+    if(version<4){
+        if(version!==0)await backupBeforeMigration(db,dataDir,"hitflare-workspace.sqlite",3,4);
+        transaction(db,()=>{
+            db.exec("CREATE TABLE IF NOT EXISTS inspiration_items(tenant_id TEXT NOT NULL,source_id TEXT NOT NULL,item_id TEXT NOT NULL,position INTEGER NOT NULL,category TEXT NOT NULL,title TEXT NOT NULL,search_text TEXT NOT NULL,payload_json TEXT NOT NULL,PRIMARY KEY(tenant_id,source_id,item_id)); CREATE INDEX IF NOT EXISTS inspiration_items_category ON inspiration_items(tenant_id,category,position);");
+            for (const row of db.prepare("SELECT * FROM inspiration_sources").all()) replaceInspirationItems(db, row);
+            db.exec("PRAGMA user_version=4");
+        });
+    }
+    if(version<5){
+        if(version!==0){const current=db.prepare("PRAGMA user_version").get().user_version;await backupBeforeMigration(db,dataDir,"hitflare-workspace.sqlite",current,5);}
+        transaction(db,()=>{
+            db.exec("CREATE TABLE IF NOT EXISTS inspiration_covers(tenant_id TEXT NOT NULL,source_id TEXT NOT NULL,item_id TEXT NOT NULL,source_url TEXT NOT NULL,status TEXT NOT NULL,error TEXT NOT NULL,path TEXT NOT NULL,bytes INTEGER NOT NULL,etag TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(tenant_id,source_id,item_id));");
+            ensureInspirationListColumns(db);
+            backfillInspirationSummaries(db);
+            db.exec("PRAGMA user_version=5;");
+        });
+    }
+    const management = createManagementStore(db,sourceFetch,dataDir);
     db.prepare("UPDATE model_calls SET status='interrupted',error_code='SERVICE_RESTARTED',finished_at=? WHERE status='running'").run(new Date().toISOString());
 
     function channelIdentity(owner, id) { return `${DEFAULT_TENANT_ID}:${owner}:${id}`; }
@@ -249,15 +270,50 @@ export async function createWorkspaceStore(dataDir, keyring = process.env.HITFLA
         if (!row) throw new InputError("媒体不存在", 404);
         return row;
     }
-    function listAssets(owner) {
-        return db.prepare("SELECT * FROM assets WHERE tenant_id=? AND owner_user_id=? ORDER BY updated_at DESC,id").all(DEFAULT_TENANT_ID, owner).map(row => assetDto(row));
+    function mediaById(owner, ids) {
+        const unique = [...new Set(ids.filter(Boolean))];
+        if (!unique.length) return new Map();
+        return new Map(db.prepare(`SELECT * FROM media WHERE tenant_id=? AND owner_user_id=? AND id IN (${unique.map(() => "?").join(",")})`).all(DEFAULT_TENANT_ID, owner, ...unique).map(row => [row.id, row]));
     }
-    function assetDto(row) {
-        const object = row.media_id ? mediaDto(media(row.owner_user_id,row.media_id)) : null;
-        const data = object ? {...object,...(row.kind === "image" ? {dataUrl:object.url} : {})} : {content:row.text_content || ""};
+    function listAssets(owner, query = {}) {
+        const page = Math.max(1, Number(query.page) || 1), size = Math.min(100, Math.max(1, Number(query.pageSize) || 10));
+        const needle = String(query.q || "").trim().toLowerCase(), origin = query.origin && query.origin !== "all" ? query.origin : "", kind = query.kind || "", favorite = query.favorite === "1", assetKey = String(query.assetKey || ""), tag = String(query.tag || "");
+        const where = `tenant_id=? AND owner_user_id=? AND (?='' OR kind=?) AND (?='' OR origin=?) AND (?=0 OR json_extract(metadata_json,'$.favorite')=1) AND (?='' OR json_extract(metadata_json,'$.assetKey')=?) AND (?='' OR lower(title) LIKE '%'||?||'%' OR lower(COALESCE(source,'')) LIKE '%'||?||'%' OR lower(COALESCE(note,'')) LIKE '%'||?||'%' OR lower(tags_json) LIKE '%'||?||'%' OR lower(COALESCE(text_content,'')) LIKE '%'||?||'%' OR lower(metadata_json) LIKE '%'||?||'%')`;
+        const values = [DEFAULT_TENANT_ID, owner, kind, kind, origin, origin, favorite ? 1 : 0, assetKey, assetKey, needle, needle, needle, needle, needle, needle, needle];
+        const tagged = `${where} AND (?='' OR tags_json LIKE '%"' || ? || '"%')`;
+        const taggedValues = [...values, tag, tag];
+        const total = db.prepare(`SELECT COUNT(*) AS count FROM assets WHERE ${tagged}`).get(...taggedValues).count;
+        const rows = db.prepare(`SELECT * FROM assets WHERE ${tagged} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`).all(...taggedValues, size, (page - 1) * size);
+        const mediaRows = mediaById(owner, rows.map(row => row.media_id));
+        const tags = [...new Set(db.prepare(`SELECT tags_json FROM assets WHERE ${where}`).all(...values).flatMap(row => { try { return JSON.parse(row.tags_json); } catch { return []; } }).filter(item => typeof item === "string"))];
+        return { assets: rows.map(row => assetDto(row, { summary: true, mediaRow: mediaRows.get(row.media_id) })), total, page, pageSize: size, tags };
+    }
+    function exportAssets(owner, query = {}) {
+        const needle = String(query.q || "").trim().toLowerCase(), origin = query.origin && query.origin !== "all" ? query.origin : "", kind = query.kind || "", favorite = query.favorite === "1";
+        const where = `tenant_id=? AND owner_user_id=? AND (?='' OR kind=?) AND (?='' OR origin=?) AND (?=0 OR json_extract(metadata_json,'$.favorite')=1) AND (?='' OR lower(title) LIKE '%'||?||'%' OR lower(COALESCE(source,'')) LIKE '%'||?||'%' OR lower(COALESCE(note,'')) LIKE '%'||?||'%' OR lower(tags_json) LIKE '%'||?||'%' OR lower(COALESCE(text_content,'')) LIKE '%'||?||'%' OR lower(metadata_json) LIKE '%'||?||'%')`;
+        const values = [DEFAULT_TENANT_ID, owner, kind, kind, origin, origin, favorite ? 1 : 0, needle, needle, needle, needle, needle, needle, needle];
+        const rows = db.prepare(`SELECT * FROM assets WHERE ${where} ORDER BY created_at DESC,id DESC`).all(...values);
+        const mediaRows = mediaById(owner, rows.map(row => row.media_id));
+        for (const row of rows) if (row.media_id) requireMediaFile(mediaRows.get(row.media_id));
+        return { version: Date.now(), assets: rows.map(row => assetDto(row, { mediaRow: mediaRows.get(row.media_id) })) };
+    }
+    function assetStatuses(owner, ids = []) {
+        if (!ids.length) return [];
+        return db.prepare(`SELECT id,metadata_json FROM assets WHERE tenant_id=? AND owner_user_id=? AND id IN (${ids.map(() => "?").join(",")})`).all(DEFAULT_TENANT_ID, owner, ...ids).map(row => ({ id: row.id, favorite: JSON.parse(row.metadata_json).favorite === true }));
+    }
+    function requireMediaFile(row) {
+        if (!row) throw new InputError("导出文件缺失或已变化，请刷新后重试", 409);
+        try { if (statSync(row.path).size !== row.bytes) throw new Error("changed"); }
+        catch { throw new InputError("导出文件缺失或已变化，请刷新后重试", 409); }
+    }
+    function assetDto(row, { summary = false, mediaRow = undefined } = {}) {
+        const object = row.media_id ? mediaDto(mediaRow || media(row.owner_user_id, row.media_id)) : null;
+        const text = row.text_content || "";
+        const data = object ? {...object,...(row.kind === "image" ? {dataUrl:object.url} : {})} : {content: summary ? text.slice(0, 120) : text};
+        const metadata = JSON.parse(row.metadata_json);
         return {id:row.id,kind:row.kind,title:row.title,coverUrl:row.kind === "image" ? object.url : row.cover_url,
             tags:JSON.parse(row.tags_json),source:row.source || undefined,origin:row.origin || undefined,note:row.note || undefined,
-            metadata:JSON.parse(row.metadata_json),createdAt:row.created_at,updatedAt:row.updated_at,data};
+            metadata: summary ? { ...metadata, prompt: undefined } : metadata, createdAt:row.created_at, updatedAt:row.updated_at, data, summary};
     }
     function asset(owner,id) {
         const row = db.prepare("SELECT * FROM assets WHERE tenant_id=? AND owner_user_id=? AND id=?").get(DEFAULT_TENANT_ID,owner,id);
@@ -357,7 +413,7 @@ export async function createWorkspaceStore(dataDir, keyring = process.env.HITFLA
         if(old.input_hash!==inputHash) throw new InputError("幂等标识已用于不同来源",409);
         return mediaDto(media(owner,old.media_id));
     }
-    return { setCanvasReferences: reader=>{canvasReferences=reader;}, setGenerationReferences: reader=>{generationReferences=reader;}, allCalls:()=>db.prepare("SELECT c.*,d.metadata_json FROM model_calls c LEFT JOIN call_details d ON d.call_id=c.id WHERE c.tenant_id=? ORDER BY c.created_at,c.id").all(DEFAULT_TENANT_ID).map(row=>({...row,details:JSON.parse(row.metadata_json || "{}" )})), management, sourceReceipt,sourceMediaReceipt, limits: LIMITS, asset, mediaDto, deleteMedia, listChannels, saveChannel, deleteChannel, runtimeSecret, modelConfig, preferences, savePreferences, saveConfiguration, saveMedia, media, listAssets, saveAsset, deleteAsset, assetDiagnostics, allChannels, recordCall, finishCall,
+    return { dataDir, exportAssets, setCanvasReferences: reader=>{canvasReferences=reader;}, setGenerationReferences: reader=>{generationReferences=reader;}, allCalls:()=>db.prepare("SELECT c.*,d.metadata_json FROM model_calls c LEFT JOIN call_details d ON d.call_id=c.id WHERE c.tenant_id=? ORDER BY c.created_at,c.id").all(DEFAULT_TENANT_ID).map(row=>({...row,details:JSON.parse(row.metadata_json || "{}" )})), management, sourceReceipt,sourceMediaReceipt, limits: LIMITS, asset, assetStatuses, mediaDto, deleteMedia, listChannels, saveChannel, deleteChannel, runtimeSecret, modelConfig, preferences, savePreferences, saveConfiguration, saveMedia, media, listAssets, saveAsset, deleteAsset, assetDiagnostics, allChannels, recordCall, finishCall,
         calls: owner => db.prepare("SELECT * FROM model_calls WHERE tenant_id=? AND owner_user_id=? ORDER BY created_at,id").all(DEFAULT_TENANT_ID,owner),
         close: () => db.close() };
     } catch(error) { db.close(); throw error; }

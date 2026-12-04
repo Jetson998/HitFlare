@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { z } from "zod";
 import { requireAuthenticated, requireAdmin, sameOrigin } from "./auth.mjs";
 import { InputError } from "./catalog.mjs";
-import { IMAGE_CACHE, previewEdge, previewImage, sendCachedImage } from "./media-preview.mjs";
+import { IMAGE_CACHE, cachedPreview, previewEdge, sendCachedImage } from "./media-preview.mjs";
 
 const channelSchema = z.strictObject({
     id: z.string().min(1).optional(), name: z.string(), baseUrl: z.string().url(), apiFormat: z.enum(["openai","gemini"]),
@@ -70,7 +70,9 @@ export function workspaceRoutes(store,auth,readSource) {
             const input=await body(z.strictObject(Object.fromEntries(keys.map(key=>[key,z.string()]))).partial());
             return json(res,200,{preferences:store.savePreferences(owner,input)});
         }
-        if(path === "assets" && req.method === "GET") return json(res,200,{assets:store.listAssets(owner)});
+        if(path === "assets" && req.method === "GET") return json(res,200,store.listAssets(owner,Object.fromEntries(url.searchParams)));
+        if(path === "assets/status" && req.method === "GET") return json(res,200,{assets:store.assetStatuses(owner,(url.searchParams.get("ids") || "").split(",").filter(Boolean))});
+        if(path === "assets/export" && req.method === "GET") return json(res,200,store.exportAssets(owner,Object.fromEntries(url.searchParams)));
         const assetBody=async()=>{
             const input=await body(assetSchema);
             if(input.kind === "text" && typeof input.data.content !== "string") throw new InputError("文字内容无效",400);
@@ -95,7 +97,7 @@ export function workspaceRoutes(store,auth,readSource) {
             active();
             const edge = previewEdge(url.searchParams.get("edge"));
             if (edge && object.mime.startsWith("image/")) {
-                const preview = await previewImage(await readFile(object.path), object.mime, edge);
+                const preview = await cachedPreview(store.dataDir, await readFile(object.path), object.mime, edge);
                 if (preview) return sendCachedImage(res, req, { ...preview, etag: `"${object.checksum}:${edge}"` });
             }
             const headers={"Content-Type":object.mime,"Cache-Control":IMAGE_CACHE,"X-Content-Type-Options":"nosniff",ETag:`"${object.checksum}"`,"Accept-Ranges":"bytes","Content-Length":size};

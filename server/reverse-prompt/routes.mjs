@@ -25,7 +25,7 @@ function assertNotReversePromptGif(bytes, mime = "") {
 import { requireAuthenticated, sameOrigin } from "../auth.mjs";
 import { createReversePromptStore, DIAGNOSTICS_VERSION } from "./storage.mjs";
 import { createModelIdentity, createReversePromptModel, makeAnalysis, makePrompt, parseObservation, promptIssues, ReversePromptModelError, validateProviderUrl } from "./model.mjs";
-import { previewEdge, previewImage, sendCachedImage } from "../media-preview.mjs";
+import { cachedPreview, previewEdge, sendCachedImage } from "../media-preview.mjs";
 
 const RUNNING = new Set(["queued", "analyzing", "refining"]);
 const configSchema = z.strictObject({channelId:z.string().trim().min(1),model:z.string().trim().min(1)});
@@ -223,7 +223,8 @@ export async function createReversePromptService({ dataDir, auth, workspace, mod
                 const requestId = url.searchParams.get("requestId");
                 if (requestId) { const task = store.byRequestId(user.id, requestId); return json(res, 200, { task: task ? store.publicSnapshot(task) : null }); }
                 if (url.searchParams.get("active") === "true") return json(res, 200, { tasks: store.active(user.id) });
-                const limit = Number(url.searchParams.get("limit") || 20);
+                const limit = Number(url.searchParams.get("limit") || 50);
+                if (limit > 50) throw new InputError("历史条数无效");
                 if (!Number.isSafeInteger(limit) || limit <= 0) throw new InputError("历史条数无效");
                 return json(res, 200, store.list(user.id, { limit, cursor: url.searchParams.get("cursor") || undefined }));
             }
@@ -236,7 +237,7 @@ export async function createReversePromptService({ dataDir, auth, workspace, mod
             if (action === "image" && req.method === "GET") {
                 const image = store.image(user.id, id);
                 const edge = previewEdge(url.searchParams.get("edge"));
-                const preview = await previewImage(image.bytes, image.mime, edge);
+                const preview = await cachedPreview(dataDir, image.bytes, image.mime, edge);
                 const body = preview || { bytes: image.bytes, mime: image.mime };
                 return sendCachedImage(res, req, { ...body, etag: `"${id}${edge ? ":" + edge : ""}"` });
             }

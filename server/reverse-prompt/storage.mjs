@@ -6,15 +6,30 @@ import { InputError } from "../catalog.mjs";
 import { DEFAULT_TENANT_ID, assertColumns, backupBeforeMigration, hasUserTables, transaction } from "../storage-safety.mjs";
 
 export const STORAGE_VERSION = 1;
-export const DATABASE_VERSION = 2;
+export const DATABASE_VERSION = 3;
 export const DIAGNOSTICS_VERSION = 1;
 const REVERSE_SCHEMA_V1 = {
         reverse_prompt_task_diagnostics: ["task_id", "error_code", "failure_stage", "diagnostics_json"],
         reverse_prompt_task_previews: ["task_id", "preview_json"],
         reverse_prompt_tasks: ["id", "user_id", "request_id", "input_hash", "retry_of", "status", "stage", "model_value", "model_label", "api_format", "channel_id", "image_name", "image_mime", "image_hash", "image_width", "image_height", "image_bytes", "analysis_json", "prompt_json", "partial_text", "error", "revision", "created_at", "started_at", "updated_at", "finished_at", "duration_ms"],
     };
-export const REVERSE_SCHEMA = {...REVERSE_SCHEMA_V1,reverse_prompt_tasks:[...REVERSE_SCHEMA_V1.reverse_prompt_tasks,"tenant_id"]};
+const REVERSE_SCHEMA_V2 = {...REVERSE_SCHEMA_V1,reverse_prompt_tasks:[...REVERSE_SCHEMA_V1.reverse_prompt_tasks,"tenant_id"]};
+export const REVERSE_SCHEMA = {...REVERSE_SCHEMA_V2,reverse_prompt_tasks:[...REVERSE_SCHEMA_V2.reverse_prompt_tasks,"list_text"]};
 const now = () => new Date().toISOString();
+const listText = state => String(state.prompt?.modelText || state.observationPreview?.promptText || "").slice(0, 80);
+export function backfillReverseListText(db) {
+    const names = new Set(db.prepare("PRAGMA table_info(reverse_prompt_tasks)").all().map(row => row.name));
+    if (!names.has("list_text")) db.exec("ALTER TABLE reverse_prompt_tasks ADD COLUMN list_text TEXT NOT NULL DEFAULT ''");
+    const update = db.prepare("UPDATE reverse_prompt_tasks SET list_text=? WHERE id=?");
+    const rows = db.prepare("SELECT t.id, t.prompt_json, p.preview_json FROM reverse_prompt_tasks t LEFT JOIN reverse_prompt_task_previews p ON p.task_id=t.id").all();
+    for (const row of rows) {
+        let text = "";
+        try { text = JSON.parse(row.prompt_json || "null")?.modelText || ""; } catch { text = ""; }
+        if (!text) try { text = JSON.parse(row.preview_json || "null")?.promptText || ""; } catch { text = ""; }
+        update.run(String(text).slice(0, 80), row.id);
+    }
+    return rows.length;
+}
 
 export async function createReversePromptStore(dataDir) {
     await mkdir(dataDir, { recursive: true });
@@ -24,10 +39,16 @@ export async function createReversePromptStore(dataDir) {
     try {
         if (version === 1) {
             assertColumns(db, REVERSE_SCHEMA_V1);
-            await backupBeforeMigration(db, dataDir, "hitflare-reverse-prompt.sqlite", version, DATABASE_VERSION);
-            transaction(db, () => db.exec(`ALTER TABLE reverse_prompt_tasks ADD COLUMN tenant_id TEXT NOT NULL DEFAULT '${DEFAULT_TENANT_ID}'; PRAGMA user_version=${DATABASE_VERSION};`));
-        } else if (version === DATABASE_VERSION) assertColumns(db, REVERSE_SCHEMA);
-        else if (version !== 0 || hasUserTables(db)) throw new Error("Reverse-prompt storage version is unknown; back up and migrate explicitly before starting.");
+            await backupBeforeMigration(db, dataDir, "hitflare-reverse-prompt.sqlite", 1, 2);
+            transaction(db, () => db.exec(`ALTER TABLE reverse_prompt_tasks ADD COLUMN tenant_id TEXT NOT NULL DEFAULT '${DEFAULT_TENANT_ID}'; PRAGMA user_version=2;`));
+        }
+        const current = db.prepare("PRAGMA user_version").get().user_version;
+        if (current === 2) {
+            assertColumns(db, REVERSE_SCHEMA_V2);
+            await backupBeforeMigration(db, dataDir, "hitflare-reverse-prompt.sqlite", 2, DATABASE_VERSION);
+            transaction(db, () => { backfillReverseListText(db); db.exec(`PRAGMA user_version=${DATABASE_VERSION};`); });
+        } else if (current === DATABASE_VERSION) assertColumns(db, REVERSE_SCHEMA);
+        else if (current !== 0 || hasUserTables(db)) throw new Error("Reverse-prompt storage version is unknown; back up and migrate explicitly before starting.");
         db.exec(`
         PRAGMA journal_mode = WAL;
         PRAGMA foreign_keys = ON;
@@ -60,6 +81,7 @@ export async function createReversePromptStore(dataDir) {
             finished_at TEXT,
             duration_ms INTEGER,
             tenant_id TEXT NOT NULL DEFAULT 'default',
+            list_text TEXT NOT NULL DEFAULT '',
             UNIQUE(user_id, request_id)
         );
         CREATE TABLE IF NOT EXISTS reverse_prompt_task_diagnostics (
@@ -179,7 +201,7 @@ export async function createReversePromptStore(dataDir) {
             state.revision += 1;
             state.updatedAt = now();
             db.prepare(`UPDATE reverse_prompt_tasks SET
-                status=?, stage=?, analysis_json=?, prompt_json=?, partial_text=?, error=?, revision=?,
+                status=?, stage=?, analysis_json=?, prompt_json=?, partial_text=?, error=?, revision=?, list_text=?,
                 started_at=?, updated_at=?, finished_at=?, duration_ms=? WHERE id=? AND user_id=? AND tenant_id=?`).run(
                 state.status,
                 state.stage,
@@ -188,6 +210,7 @@ export async function createReversePromptStore(dataDir) {
                 state.partialText || null,
                 state.error || null,
                 state.revision,
+                listText(state),
                 state.startedAt || null,
                 state.updatedAt,
                 state.finishedAt || null,
@@ -294,17 +317,13 @@ export async function createReversePromptStore(dataDir) {
         return value ? decode(value) : null;
     }
 
-    function list(userId, { limit = 20, cursor } = {}) {
+    function list(userId, { limit = 50, cursor } = {}) {
         const position = decodeCursor(cursor);
-        const columns = "t.id,t.user_id,t.tenant_id,t.status,t.stage,t.model_value,t.model_label,t.created_at,t.started_at,t.updated_at,t.finished_at,t.duration_ms,t.revision,t.error,d.error_code,d.failure_stage,t.prompt_json,p.preview_json";
+        const columns = "t.id,t.user_id,t.tenant_id,t.status,t.stage,t.model_value,t.model_label,t.created_at,t.started_at,t.updated_at,t.finished_at,t.duration_ms,t.revision,t.error,t.list_text,d.error_code,d.failure_stage";
         const values = position
-            ? db.prepare(`SELECT ${columns} FROM reverse_prompt_tasks t LEFT JOIN reverse_prompt_task_diagnostics d ON d.task_id=t.id LEFT JOIN reverse_prompt_task_previews p ON p.task_id=t.id WHERE t.user_id=? AND t.tenant_id=? AND (t.created_at < ? OR (t.created_at = ? AND t.id < ?)) ORDER BY t.created_at DESC, t.id DESC LIMIT ?`).all(userId, DEFAULT_TENANT_ID, position.createdAt, position.createdAt, position.id, limit)
-            : db.prepare(`SELECT ${columns} FROM reverse_prompt_tasks t LEFT JOIN reverse_prompt_task_diagnostics d ON d.task_id=t.id LEFT JOIN reverse_prompt_task_previews p ON p.task_id=t.id WHERE t.user_id=? AND t.tenant_id=? ORDER BY t.created_at DESC, t.id DESC LIMIT ?`).all(userId, DEFAULT_TENANT_ID, limit);
-        const tasks = values.map(value => {
-            const prompt = value.prompt_json ? JSON.parse(value.prompt_json) : null;
-            const preview = value.preview_json ? JSON.parse(value.preview_json) : null;
-            return { id: value.id, userId: value.user_id, tenantId: value.tenant_id, status: value.status, stage: value.stage, model: { value: value.model_value, label: value.model_label }, revision: value.revision, createdAt: value.created_at, startedAt: value.started_at, updatedAt: value.updated_at, finishedAt: value.finished_at, durationMs: value.duration_ms, error: value.error, errorCode: value.error_code || undefined, failureStage: value.failure_stage || undefined, text: prompt?.modelText || preview?.promptText || "" };
-        });
+            ? db.prepare(`SELECT ${columns} FROM reverse_prompt_tasks t LEFT JOIN reverse_prompt_task_diagnostics d ON d.task_id=t.id WHERE t.user_id=? AND t.tenant_id=? AND (t.created_at < ? OR (t.created_at = ? AND t.id < ?)) ORDER BY t.created_at DESC, t.id DESC LIMIT ?`).all(userId, DEFAULT_TENANT_ID, position.createdAt, position.createdAt, position.id, limit)
+            : db.prepare(`SELECT ${columns} FROM reverse_prompt_tasks t LEFT JOIN reverse_prompt_task_diagnostics d ON d.task_id=t.id WHERE t.user_id=? AND t.tenant_id=? ORDER BY t.created_at DESC, t.id DESC LIMIT ?`).all(userId, DEFAULT_TENANT_ID, limit);
+        const tasks = values.map(value => ({ id: value.id, userId: value.user_id, tenantId: value.tenant_id, status: value.status, stage: value.stage, model: { value: value.model_value, label: value.model_label }, revision: value.revision, createdAt: value.created_at, startedAt: value.started_at, updatedAt: value.updated_at, finishedAt: value.finished_at, durationMs: value.duration_ms, error: value.error, errorCode: value.error_code || undefined, failureStage: value.failure_stage || undefined, text: value.list_text || "" }));
         const last = values.at(-1);
         return { tasks, nextCursor: values.length === limit && last ? encodeCursor({ createdAt: last.created_at, id: last.id }) : null };
     }

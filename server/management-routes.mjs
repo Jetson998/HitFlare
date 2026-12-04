@@ -1,4 +1,7 @@
+import { readFile } from "node:fs/promises";
 import { adminCallLogs } from "./admin-call-logs.mjs";
+import { coverStatus } from "./inspiration-covers.mjs";
+import { sendCachedImage } from "./media-preview.mjs";
 import { z } from "zod";
 import { requireAdmin, requireAuthenticated, sameOrigin } from "./auth.mjs";
 import { InputError } from "./catalog.mjs";
@@ -8,12 +11,13 @@ const empty = z.strictObject({});
 const parse = (schema,input) => {const result=schema.safeParse(input);if(!result.success)throw new InputError("请求内容无效或包含不支持的字段",400);return result.data;};
 async function body(req,schema) {if(!req.headers["content-type"]?.startsWith("application/json"))throw new InputError("请使用 JSON 请求",415);const chunks=[];for await(const chunk of req)chunks.push(chunk);let input;try{input=JSON.parse(Buffer.concat(chunks));}catch{throw new InputError("JSON 格式无效",400);}return parse(schema,input);}
 const publicItem = item => ({id:item.id,title:item.title,description:item.description || "",prompt:item.prompt,tags:Array.isArray(item.tags)?item.tags:[],category:item.category || "HitFlare",cover_url:item.cover_url || item.coverUrl || "",source:item.source || item.category || "HitFlare",sourceId:item.sourceId || "hitflare",template_id:item.template_id,created_at:item.created_at || item.createdAt || "",referenceImageUrls:item.referenceImageUrls || [],preview:item.preview || "",updatedAt:item.updatedAt || "",author:item.author || "",imageMode:item.imageMode,imageModel:item.imageModel,imageSize:item.imageSize,imageCount:item.imageCount});
+const listItem = item => ({ ...publicItem(item), prompt: "", preview: (item.description || item.prompt || "").slice(0, 120) });
 const sourceDto = source => ({id:source.id,name:source.name,url:source.url,homepage:source.homepage,enabled:Boolean(source.enabled),builtIn:Boolean(source.builtIn)});
 
 export function managementRoutes(management,auth,workspace,generations) {
     return async function handle(req,res,url,json) {
         const path=url.pathname;
-        if(!["/api/inspirations","/api/inspiration-sources","/api/admin/logs","/api/admin/storage-diagnostics"].includes(path) && !path.startsWith("/api/admin/inspiration-sources")) return false;
+        if(!["/api/inspirations","/api/inspiration-sources","/api/admin/logs","/api/admin/storage-diagnostics"].includes(path) && !path.startsWith("/api/admin/inspiration-sources") && !/^\/api\/inspirations\/[^/]+\/[^/]+$/.test(path) && !/^\/api\/inspirations\/covers\/[^/]+\/[^/]+$/.test(path)) return false;
         const user=requireAuthenticated(auth,req);
         if(req.headers["x-hitflare-user"] && req.headers["x-hitflare-user"]!==user.id) throw new InputError("登录账号已改变",403);
         if(!["GET","HEAD"].includes(req.method) && !sameOrigin(req)) throw new InputError("请求来源无效",403);
@@ -22,13 +26,24 @@ export function managementRoutes(management,auth,workspace,generations) {
         const read=async schema=>{const input=await body(req,schema);active();return input;};
         if(path === "/api/inspiration-sources" && req.method === "GET") return json(res,200,{sources:management.publishedSources()});
         if(path === "/api/inspirations" && req.method === "GET") {
-            let items=management.published().map(publicItem);
-            const tag=url.searchParams.get("tag"),category=url.searchParams.get("category");
-            if(tag)items=items.filter(item=>item.tags.includes(tag));if(category)items=items.filter(item=>item.category===category);
-            return json(res,200,items);
+            const query = management.query(Object.fromEntries(url.searchParams));
+            return json(res,200,{ ...query, items: query.items.map(listItem), sections: query.sections?.map(section => ({ ...section, items: section.items.map(listItem) })) });
+        }
+        const cover=path.match(/^\/api\/inspirations\/covers\/([^/]+)\/([^/]+)$/);
+        if(cover && ["GET","HEAD"].includes(req.method)) {
+            const segment=value=>{try{return decodeURIComponent(value);}catch{throw new InputError("请求路径无效",400);}};
+            const file=management.coverFile(segment(cover[1]), segment(cover[2]));
+            let bytes; try { bytes=await readFile(file.path); } catch { throw new InputError("封面不存在",404); }
+            return sendCachedImage(res, req, { bytes, mime: file.mime, etag: `"${file.path}"` });
+        }
+        let inspiration=path.match(/^\/api\/inspirations\/([^/]+)\/([^/]+)$/);
+        if(inspiration && req.method === "GET") {
+            const segment=value=>{try{return decodeURIComponent(value);}catch{throw new InputError("请求路径无效",400);}};
+            const sourceId=segment(inspiration[1]), id=segment(inspiration[2]);
+            return json(res,200,{ item: publicItem({ ...management.item(sourceId, id), sourceId }) });
         }
         requireAdmin(auth,req);
-        if(path === "/api/admin/inspiration-sources" && req.method === "GET") return json(res,200,{sources:management.sources().map(sourceDto),statuses:management.statuses(),schedule:management.schedule()});
+        if(path === "/api/admin/inspiration-sources" && req.method === "GET") return json(res,200,{sources:management.sources().map(sourceDto),statuses:management.statuses(),schedule:management.schedule(),covers:coverStatus()});
         if(path === "/api/admin/inspiration-sources" && req.method === "POST") return json(res,201,{source:sourceDto(management.saveSource({...await read(sourceSchema),id:undefined},context))});
         if(path === "/api/admin/inspiration-sources/schedule" && req.method === "PUT") {const input=await read(z.strictObject({intervalMinutes:z.union([z.literal(0),z.literal(30),z.literal(60),z.literal(360),z.literal(1440)])}));return json(res,200,{schedule:management.saveSchedule(input.intervalMinutes,context)});}
         if(path === "/api/admin/inspiration-sources/refresh-all" && req.method === "POST") {const input=await read(z.strictObject({due:z.boolean().optional()}));const result=await management.refreshAll(context,active,Boolean(input.due));active();return json(res,200,result);}

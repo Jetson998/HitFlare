@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Empty, Input, Modal, Pagination } from "antd";
 import { Plus, Search, Star } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ImageLightbox } from "@/components/image-lightbox";
+import { mediaPreviewSrc } from "@/lib/media-preview";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
 
 export type InsertAssetPayload = { assetId?: string } & ({ kind: "text"; content: string; title: string } | { kind: "image"; dataUrl: string; title: string; storageKey?: string } | { kind: "video"; url: string; title: string; storageKey?: string; width?: number; height?: number } | { kind: "audio"; url: string; title: string; storageKey?: string });
@@ -19,7 +20,7 @@ type Props = {
 export function AssetPickerModal({ open, imageOnly = false, onInsert, onClose }: Props) {
     const { t } = useTranslation();
     const [preview, setPreview] = useState<Asset | null>(null);
-    useEffect(() => { if (!open) { setPreview(null); return; } void useAssetStore.getState().load().catch(() => {}); }, [open]);
+    useEffect(() => { if (!open) setPreview(null); }, [open]);
     const previewSrc = preview?.kind === "image" ? preview.data.dataUrl || preview.coverUrl : "";
     return (
         <>
@@ -51,6 +52,16 @@ const originOptions = [
 ] as const;
 const assetDateFormatter = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric" });
 
+function cardCover(asset: Asset) {
+    const url = asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "");
+    if (!url) return "";
+    if (asset.kind === "image" && asset.data.mimeType === "image/gif") return url;
+    return mediaPreviewSrc(url, 640);
+}
+async function resolvedPayload(asset: Asset) {
+    const full = asset.kind === "text" || asset.summary ? await useAssetStore.getState().find(asset.id).catch(() => asset) : asset;
+    return assetPayload(full);
+}
 function assetPayload(asset: Asset): InsertAssetPayload {
     if (asset.kind === "text") return { kind: "text", assetId: asset.id, content: asset.data.content, title: asset.title };
     if (asset.kind === "video") return { kind: "video", assetId: asset.id, url: asset.data.url, storageKey: asset.data.storageKey, title: asset.title, width: asset.data.width, height: asset.data.height };
@@ -84,7 +95,7 @@ function PickerCard({ title, kind, cover, onClick }: { title: string; kind: stri
 
 function PickerTile({ asset, onAdd, onPreview }: { asset: Asset; onAdd: () => void; onPreview: () => void }) {
     const { t } = useTranslation();
-    const cover = asset.kind === "image" ? asset.coverUrl || asset.data.dataUrl : "";
+    const cover = cardCover(asset);
     return (
         <div className="relative min-w-0 overflow-hidden rounded-2xl bg-[#F3F4F6] dark:bg-stone-800">
             <button type="button" className="block w-full" aria-label={`预览 ${asset.title}`} onClick={onPreview}>
@@ -101,28 +112,23 @@ function PickerTile({ asset, onAdd, onPreview }: { asset: Asset; onAdd: () => vo
 
 function ReferenceAssets({ onInsert, onPreview }: { onInsert: (payload: InsertAssetPayload) => void; onPreview: (asset: Asset) => void }) {
     const { t } = useTranslation();
-    const assets = useAssetStore((state) => state.assets);
+    const [rows, setRows] = useState<Asset[]>([]);
+    const [total, setTotal] = useState(0);
     const [origin, setOrigin] = useState<(typeof originOptions)[number]["value"]>("all");
     const [favoritesOnly, setFavoritesOnly] = useState(false);
     const [count, setCount] = useState(BATCH);
     const scrollerRef = useRef<HTMLDivElement>(null);
-    const filtered = useMemo(() => {
-        return assets
-            .filter((asset) => asset.kind === "image")
-            .filter((asset) => origin === "all" || asset.origin === origin)
-            .filter((asset) => !favoritesOnly || asset.metadata?.favorite === true)
-            .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    }, [assets, origin, favoritesOnly]);
+    useEffect(() => { void useAssetStore.getState().query({ page: 1, pageSize: count, origin, kind: "image", favorite: favoritesOnly }).then(page => { setRows(page.assets); setTotal(page.total); }).catch(() => {}); }, [origin, favoritesOnly, count]);
     const groups = new Map<string, Asset[]>();
-    for (const asset of filtered.slice(0, count)) {
+    for (const asset of rows) {
         const date = assetDateFormatter.format(new Date(asset.createdAt));
         const items = groups.get(date);
         if (items) items.push(asset);
         else groups.set(date, [asset]);
     }
     const sections = [...groups.entries()];
-    const totalRef = useRef(filtered.length);
-    totalRef.current = filtered.length;
+    const totalRef = useRef(total);
+    totalRef.current = total;
     const revealMore = (node: HTMLDivElement) => {
         if (node.clientHeight <= 0 || count >= totalRef.current) return;
         const nearEnd = node.scrollHeight - node.clientHeight <= 80 || node.scrollTop + node.clientHeight >= node.scrollHeight - 80;
@@ -139,7 +145,7 @@ function ReferenceAssets({ onInsert, onPreview }: { onInsert: (payload: InsertAs
         const observer = new ResizeObserver(fill);
         observer.observe(node);
         return () => observer.disconnect();
-    }, [count, filtered.length]);
+    }, [count, rows.length]);
 
     return (
         <div className="flex min-h-0 flex-1 flex-col gap-4">
@@ -162,7 +168,7 @@ function ReferenceAssets({ onInsert, onPreview }: { onInsert: (payload: InsertAs
                             <div className="h-px flex-1 bg-border" />
                         </div>
                         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                            {items.map((asset) => <PickerTile key={asset.id} asset={asset} onAdd={() => onInsert(assetPayload(asset))} onPreview={() => onPreview(asset)} />)}
+                            {items.map((asset) => <PickerTile key={asset.id} asset={asset} onAdd={() => void resolvedPayload(asset).then(onInsert)} onPreview={() => onPreview(asset)} />)}
                         </div>
                     </section>
                 )) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("canvas.assetPicker.empty")} className="py-12" />}
@@ -173,22 +179,15 @@ function ReferenceAssets({ onInsert, onPreview }: { onInsert: (payload: InsertAs
 
 function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => void }) {
     const { t } = useTranslation();
-    const assets = useAssetStore((state) => state.assets);
     const [keyword, setKeyword] = useState("");
     const [kindFilter, setKindFilter] = useState("all");
     const [page, setPage] = useState(1);
-    const filtered = useMemo(() => {
-        const query = keyword.trim().toLowerCase();
-        return assets
-            .filter((asset) => asset.kind === "text" || asset.kind === "image" || asset.kind === "video" || asset.kind === "audio")
-            .filter((asset) => kindFilter === "all" || asset.kind === kindFilter)
-            .filter((asset) => !query || [asset.title, ...(asset.tags || [])].join(" ").toLowerCase().includes(query));
-    }, [assets, keyword, kindFilter]);
-    const visible = useMemo(() => filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), [filtered, page]);
+    const [rows, setRows] = useState<Asset[]>([]);
+    const [total, setTotal] = useState(0);
     useEffect(() => {
-        const maxPage = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-        setPage((value) => Math.min(value, maxPage));
-    }, [filtered.length]);
+        const timer = setTimeout(() => { void useAssetStore.getState().query({ page, pageSize: PAGE_SIZE, q: keyword, kind: kindFilter === "all" ? "" : kindFilter }).then(result => { setRows(result.assets); setTotal(result.total); }).catch(() => {}); }, 200);
+        return () => clearTimeout(timer);
+    }, [keyword, kindFilter, page]);
 
     return (
         <div className="flex h-[520px] flex-col gap-4">
@@ -203,14 +202,14 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
                 </div>
             </div>
             <div className="min-h-0 flex-1">
-                {visible.length ? (
+                {rows.length ? (
                     <div className="grid grid-cols-4 content-start gap-3">
-                        {visible.map((asset) => <PickerCard key={asset.id} title={asset.title} kind={asset.kind} cover={asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "")} onClick={() => onInsert(assetPayload(asset))} />)}
+                        {rows.map((asset) => <PickerCard key={asset.id} title={asset.title} kind={asset.kind} cover={cardCover(asset)} onClick={() => void resolvedPayload(asset).then(onInsert)} />)}
                     </div>
                 ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("canvas.assetPicker.empty")} className="py-12" />}
             </div>
             <div className="flex h-8 shrink-0 items-center justify-center">
-                {filtered.length > PAGE_SIZE ? <Pagination size="small" current={page} pageSize={PAGE_SIZE} total={filtered.length} onChange={setPage} showSizeChanger={false} /> : null}
+                {total > PAGE_SIZE ? <Pagination size="small" current={page} pageSize={PAGE_SIZE} total={total} onChange={setPage} showSizeChanger={false} /> : null}
             </div>
         </div>
     );

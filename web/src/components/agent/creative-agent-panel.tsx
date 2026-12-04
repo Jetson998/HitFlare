@@ -60,13 +60,16 @@ function CreativeAgentContent({ embedded = false }: { embedded?: boolean }) {
     const [footerHeight, setFooterHeight] = useState(80);
     const cancelQueued = useRef(false);
     const [showLatest, setShowLatest] = useState(false);
+    const [olderError, setOlderError] = useState("");
+    const olderBusy = useRef(false);
+    const nextBefore = useCreativeAgentStore(state => state.snapshots[activeId]?.nextBefore);
     const run = async (action: () => Promise<unknown>) => { try { await action(); } catch (err) { message.error(err instanceof Error ? err.message : "操作失败"); } };
     const newThread = async () => {
         setWorking(true);
         await run(() => useCreativeAgentStore.getState().newThread());
         setWorking(false);
     };
-    useEffect(() => { follow.current = true; setShowLatest(false); setReadingId(null); setComposerLines(1); setPillOverflow(false); }, [activeId]);
+    useEffect(() => { follow.current = true; setShowLatest(false); setReadingId(null); setOlderError(""); setComposerLines(1); setPillOverflow(false); }, [activeId]);
     useEffect(() => {
         const el = footerRef.current;
         if (!el) return;
@@ -102,6 +105,36 @@ function CreativeAgentContent({ embedded = false }: { embedded?: boolean }) {
         return () => window.removeEventListener("keydown", onKey);
     }, [readingId]);
     const latest = () => { if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; follow.current = true; setShowLatest(false); };
+    const fillShort = () => {
+        const el = scroll.current;
+        if (!el || !activeId || olderBusy.current || readingId || el.scrollHeight > el.clientHeight + 1 || !useCreativeAgentStore.getState().snapshots[activeId]?.nextBefore) return;
+        olderBusy.current = true;
+        const top = el.scrollHeight; const followed = follow.current;
+        void useCreativeAgentStore.getState().loadOlder(activeId).then(loaded => {
+            if (!loaded) return;
+            setOlderError("");
+            requestAnimationFrame(() => { const node = scroll.current; if (node && !followed) node.scrollTop += node.scrollHeight - top; });
+        }, () => setOlderError("更早的消息没有载入")).finally(() => { olderBusy.current = false; });
+    };
+    const older = () => {
+        const el = scroll.current;
+        if (!el || !activeId || olderBusy.current || el.scrollTop > el.clientHeight * 5 || !useCreativeAgentStore.getState().snapshots[activeId]?.nextBefore) return;
+        olderBusy.current = true;
+        const top = el.scrollHeight;
+        void useCreativeAgentStore.getState().loadOlder(activeId).then(loaded => {
+            if (!loaded) return;
+            setOlderError("");
+            requestAnimationFrame(() => { if (scroll.current) scroll.current.scrollTop += scroll.current.scrollHeight - top; });
+        }, () => setOlderError("更早的消息没有载入")).finally(() => { olderBusy.current = false; });
+    };
+    useLayoutEffect(() => { fillShort(); }, [activeId, thread?.messages.length, nextBefore, readingId]);
+    useEffect(() => {
+        const el = scroll.current;
+        if (!el) return;
+        const observer = new ResizeObserver(() => fillShort());
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [activeId, thread?.id]);
     const imageRun = useCreativeAgentStore(state => state.imageRun);
     const imageBusy = imageRun?.threadId === thread?.id;
     const runningTurn = thread?.runs.find(item => item.status === "running");
@@ -195,8 +228,9 @@ function CreativeAgentContent({ embedded = false }: { embedded?: boolean }) {
         </> : openingId && openingId === activeId && !thread ? <div className="grid flex-1 place-items-center text-sm text-[#6B7280]" role="status">加载中</div> : !thread ? <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6"><BotMessageSquare className="size-8 text-muted-foreground" /><p className="text-sm">这次想创作什么？</p><Button icon={<Plus className="size-4" />} onClick={() => void newThread()} loading={working}>新建会话</Button></div> : <>
             <div className="relative flex min-h-0 flex-1 flex-col">
             <div className={reading ? "hidden" : "relative min-h-0 flex-1"}>
-                <div ref={scroll} className={`h-full overflow-y-auto ${embedded ? `${pad} pt-16` : "p-4"}`} style={embedded && !reading ? { paddingBottom: footerHeight + 16 } : undefined} onScroll={() => { const el = scroll.current; if (!el) return; const gap = el.scrollHeight - el.scrollTop - el.clientHeight; if (gap < 48) { follow.current = true; lastTop.current = el.scrollTop; setShowLatest(false); return; } if (el.scrollTop < lastTop.current - 8) { follow.current = false; setShowLatest(true); } lastTop.current = el.scrollTop; }}>
+                <div ref={scroll} className={`h-full overflow-y-auto ${embedded ? `${pad} pt-16` : "p-4"}`} style={embedded && !reading ? { paddingBottom: footerHeight + 16 } : undefined} onScroll={() => { const el = scroll.current; if (!el) return; const gap = el.scrollHeight - el.scrollTop - el.clientHeight; const movedUp = el.scrollTop < lastTop.current - 8; if (gap < 48) { follow.current = true; lastTop.current = el.scrollTop; setShowLatest(false); return; } if (movedUp) { follow.current = false; setShowLatest(true); older(); } lastTop.current = el.scrollTop; }}>
                     {!thread.messages.length && !embedded && <p className="py-12 text-center text-sm text-muted-foreground">这次想创作什么？</p>}
+                    {olderError && <button type="button" className="mb-3 text-[13px] text-[#6B7280]" onClick={() => { setOlderError(""); const el = scroll.current; if (el && el.scrollHeight <= el.clientHeight + 1) fillShort(); else older(); }}>更早的消息没有载入，点击重试</button>}
                     <div ref={contentRef} className={embedded ? "space-y-5" : "space-y-6"}>{thread.messages.map(item => <ChatLine key={`${item.threadId}:${item.turnId}:${item.itemId}`} item={item} embedded={embedded} username={username} configured={configured} retrying={Boolean(retrying[item.turnId])} onOpen={() => setReadingId(item.itemId)} onRetry={() => void run(() => useCreativeAgentStore.getState().retry(thread.id, item.turnId))} />)}{sending && !runningTurn && <WaitMarquee text="正在整理创作思路" seed={thread.id} />}</div>
                 </div>
             </div>
@@ -319,14 +353,16 @@ function ComposerField({ value, placeholder, disabled, submitted, expanded = fal
 function AgentThreadRail({ open, threads, activeId, ready, working, onBack, onNew, onSelect }: { open: boolean; threads: { id: string; title: string; preview: string; running: boolean; live?: boolean }[]; activeId: string; ready: boolean; working: boolean; onBack: () => void; onNew: () => void; onSelect: (id: string) => void }) {
     const [query, setQuery] = useState("");
     const [searching, setSearching] = useState(false);
-    const visible = threads.filter(item => `${item.title} ${item.preview}`.includes(query));
+    const [moreState, setMoreState] = useState<"idle" | "loading" | "error">("idle");
+    const cursor = useCreativeAgentStore(state => state.threadCursor);
+    const visible = threads;
     return <nav aria-label="出图对话" className={`${open ? "flex" : "hidden @min-[960px]/app:flex"} absolute inset-0 z-30 w-full shrink-0 flex-col bg-[#F9FAFB] dark:bg-stone-900 @min-[960px]/app:static @min-[960px]/app:z-auto @min-[960px]/app:w-[300px] @min-[1440px]/workbench:w-[320px]`}>
         <div className="flex items-center gap-2 px-6 pb-3 pt-4 @min-[960px]/app:px-4">
             <button type="button" className="grid size-9 place-items-center rounded-full bg-white text-[#111827] shadow-[0_1px_2px_rgba(16,24,40,.06)] @min-[960px]/app:hidden dark:bg-stone-800 dark:text-stone-100" aria-label="返回对话" onClick={onBack}><ChevronLeft className="size-5" /></button>
             <button type="button" className="grid size-9 place-items-center rounded-full bg-white text-[#6B7280] shadow-[0_1px_2px_rgba(16,24,40,.06)] hover:bg-[#F3F4F6] dark:bg-stone-800 dark:text-stone-200" aria-label="搜索历史" aria-pressed={searching} onClick={() => setSearching(value => !value)}><Search className="size-4" /></button>
             <button type="button" className="grid size-9 place-items-center rounded-full bg-white text-[#6B7280] shadow-[0_1px_2px_rgba(16,24,40,.06)] hover:bg-[#F3F4F6] disabled:opacity-40 dark:bg-stone-800 dark:text-stone-200" aria-label="新建对话" disabled={!ready || working} onClick={onNew}><Plus className="size-4" /></button>
         </div>
-        {searching && <div className="px-6 pb-3 @min-[960px]/app:px-4"><input aria-label="搜索历史" autoFocus value={query} placeholder="搜索对话" className="h-9 w-full rounded-full border border-[#E6E8EE] bg-white px-3 text-sm outline-none dark:border-stone-700 dark:bg-stone-950" onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === "Escape") { setSearching(false); setQuery(""); } }} /></div>}
+        {searching && <div className="px-6 pb-3 @min-[960px]/app:px-4"><input aria-label="搜索历史" autoFocus value={query} placeholder="搜索对话" className="h-9 w-full rounded-full border border-[#E6E8EE] bg-white px-3 text-sm outline-none dark:border-stone-700 dark:bg-stone-950" onChange={event => { const value = event.target.value; setQuery(value); void useCreativeAgentStore.getState().searchThreads(value); }} onKeyDown={event => { if (event.key === "Escape") { setSearching(false); setQuery(""); void useCreativeAgentStore.getState().searchThreads(""); } }} /></div>}
         <div className="thin-scrollbar min-h-0 flex-1 space-y-1.5 overflow-y-auto px-6 pb-4 @min-[960px]/app:px-3">
             {visible.map(item => <button type="button" key={item.id} onClick={() => onSelect(item.id)} title={`${item.title}\n${item.preview}`} className={`flex w-full min-w-0 items-center gap-3 rounded-2xl px-3 py-2.5 text-left ${item.id === activeId ? "bg-[#F3F4F6] dark:bg-stone-800" : "hover:bg-[#F4F5F7] dark:hover:bg-white/10"}`}>
                 <AgentBotMark seed={item.id} motion={item.live ? "live" : "idle"} className="size-10" />
@@ -336,6 +372,7 @@ function AgentThreadRail({ open, threads, activeId, ready, working, onBack, onNe
                 </span>
             </button>)}
             {!visible.length && <p className="px-2 py-8 text-center text-sm text-[#98A2B3]">{query ? "没有匹配的对话" : "还没有对话"}</p>}
+            {cursor ? <button type="button" className="mt-3 h-9 w-full rounded-full text-[13px] text-[#6B7280] hover:bg-white disabled:opacity-60" disabled={moreState === "loading"} onClick={() => { setMoreState("loading"); void useCreativeAgentStore.getState().loadMoreThreads().then(() => setMoreState("idle"), () => setMoreState("error")); }}>{moreState === "loading" ? "加载中" : moreState === "error" ? "加载失败，点击重试" : "加载更多"}</button> : visible.length ? <p className="mt-3 text-center text-[13px] text-[#6B7280]">已加载完毕</p> : null}
         </div>
     </nav>;
 }

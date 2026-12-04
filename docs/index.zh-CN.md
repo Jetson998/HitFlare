@@ -15,6 +15,9 @@
 
 ## 开发与数据
 
+- [HitFlare 本地体验服务拉起手册](hitflare/LOCAL_SERVICE_RUNBOOK.md)
+- [HitFlare v0.18.15 发布说明](hitflare/RELEASE_v0.18.15.md)
+
 - [HitFlare 服务化方案复审（基于 v0.18.3 线上代码）](hitflare/SERVICEIZATION_CURRENT_RELEASE_REVIEW.md)
 - [HitFlare 服务化阶段成果与验收记录](hitflare/SERVICEIZATION_STAGE_HISTORY.md)
 - [HitFlare 服务化分阶段开发与本地化测试计划](hitflare/SERVICEIZATION_PHASED_DEVELOPMENT_LOCAL_TEST_PLAN.md)

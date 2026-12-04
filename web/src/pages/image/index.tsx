@@ -1,7 +1,7 @@
 import { ChevronLeft, Download, FolderPlus, ImagePlus, LoaderCircle, PenLine, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState, type DragEvent, type ReactNode, type Ref } from "react";
 import { App, Button, Image, Input, Modal, Tag, Typography } from "antd";
-import {reportGeneration,createGeneration,listGenerationSummaries,readGeneration,generationCallError,deleteGeneration,cancelGeneration,dispatchServerImage,waitServerImage,bindGenerationOutput,recordGenerationOperation,assertGenerationSession,type GenerationSummary,type GenerationTask,type GenerationCall,type GenerationContext,type OutputTracking} from "@/services/api/generations";
+import {reportGeneration,createGeneration,listGenerationSummaries,moreGenerationSummaries,activeGenerationSummaries,readGeneration,generationCallError,deleteGeneration,cancelGeneration,dispatchServerImage,waitServerImage,bindGenerationOutput,recordGenerationOperation,assertGenerationSession,type GenerationSummary,type GenerationTask,type GenerationCall,type GenerationContext,type OutputTracking} from "@/services/api/generations";
 import {sessionIdentity} from "@/services/api/workspace";
 import { saveAs } from "file-saver";
 import { useTranslation } from "react-i18next";
@@ -21,6 +21,7 @@ import type { CompiledTemplate } from "@/services/api/scene-templates";
 import { SceneTemplatePanel, type TemplateGeneration } from "./scene-template-panel";
 import { GenerationSettings } from "./generation-settings";
 import { WorkbenchActionBar } from "@/components/workbench-action-bar";
+import { cn } from "@/lib/utils";
 import { useUserStore } from "@/stores/use-user-store";
 import { GenerationHistoryPanel } from "@/components/generation-history-panel";
 import { ImageLightbox } from "@/components/image-lightbox";
@@ -138,6 +139,7 @@ export default function ImagePage() {
     const [running, setRunning] = useState(false);
     const [detached, setDetached] = useState(false);
     const [historyScreen, setHistoryScreen] = useState(false);
+    const [editorOpen, setEditorOpen] = useState(false);
     const [assetPickerOpen,setAssetPickerOpen]=useState(false);
     const [startedAt, setStartedAt] = useState(0);
     const [elapsedMs, setElapsedMs] = useState(0);
@@ -329,6 +331,7 @@ export default function ImagePage() {
             if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", error: t("imageWorkbench.invalidParams") });
             return;
         }
+        setEditorOpen(false);
 
         try {
             if (imageRunsOnServer(snapshot.config)) openAIImageFields(snapshot.config);
@@ -400,6 +403,8 @@ export default function ImagePage() {
         }
     }, [imageCommand, clearImageCommand, running, updateAgentTask]);
 
+    useEffect(() => { setEditorOpen(false); }, [previewLog?.id]);
+
     useEffect(() => {
         if (!autoRunToken) return;
         void generate();
@@ -447,8 +452,28 @@ export default function ImagePage() {
         if (task.outputs.length !== log.successCount || failCount !== log.failCount) return undefined;
         return task;
     };
-    const refreshLogs = async () => {
-        const next=(await listGenerationSummaries("image")).map(imageSummaryLog);setLogs(next);
+    const historyCursor = useRef<string | null>(null);
+    const historyQuery = useRef("");
+    const historyEpoch = useRef(0);
+    const [historyHasMore, setHistoryHasMore] = useState(false);
+    const [historyMoreState, setHistoryMoreState] = useState<"idle" | "loading" | "error">("idle");
+    const loadMoreLogs = async () => {
+        if (!historyCursor.current || historyMoreState === "loading") return;
+        const query = historyQuery.current;
+        setHistoryMoreState("loading");
+        try {
+            const page = await moreGenerationSummaries("image", historyCursor.current, query);
+            if (query !== historyQuery.current) return;
+            historyCursor.current = page.nextCursor; setHistoryHasMore(Boolean(page.nextCursor));
+            setLogs(current => [...current, ...page.tasks.map(imageSummaryLog).filter(item => !current.some(known => known.id === item.id))]);
+            setHistoryMoreState("idle");
+        } catch { setHistoryMoreState("error"); }
+    };
+    const refreshLogs = async (query = "") => {
+        const requestEpoch = ++historyEpoch.current;
+        const page = await listGenerationSummaries("image", query);
+        if (requestEpoch !== historyEpoch.current) return [];
+        historyQuery.current = query; const next = page.tasks.map(imageSummaryLog); historyCursor.current = page.nextCursor; setHistoryHasMore(Boolean(page.nextCursor)); setHistoryMoreState("idle"); setLogs(next);
         const first=next[0];
         if(first && !cachedDetail(first)) void readGeneration(first.id).then(rememberDetail).catch(()=>{});
         return next;
@@ -736,10 +761,10 @@ export default function ImagePage() {
         const follow = async () => {
             const identity = currentSession;
             let mapped: GenerationLog[];
-            try { mapped = (await listGenerationSummaries("image")).map(imageSummaryLog); }
+            try { mapped = (await activeGenerationSummaries("image")).map(imageSummaryLog); }
             catch { return; }
             if (stopped || useUserStore.getState().user?.sessionId !== identity) return;
-            setLogs(mapped);
+            setLogs(current => { const known = new Map(mapped.map(item => [item.id, item])); return current.map(item => known.get(item.id) || item); });
             for (const item of mapped) if (item.statusTone === "running") followedRunning.current.add(item.id);
             const viewed = previewIdRef.current;
             if (!viewed || !followedRunning.current.has(viewed)) return;
@@ -793,6 +818,14 @@ export default function ImagePage() {
         if (screenBusy || addingReferences) return;
         openReferenceMenu(event.clientX, event.clientY);
     };
+    const generationAction = {
+        label: screenBusy ? t("workbench.generating") : results.some(item => item.status === "failed") ? t("workbench.retry") : previewLog ? t("workbench.regenerate") : t("workbench.generate"),
+        icon: <Sparkles className="size-4" />,
+        loading: screenBusy,
+        disabled: screenBusy || (results.some(item => item.status === "failed") ? false : !canGenerate),
+        onClick: () => void (results.some(item => item.status === "failed") ? retryFailed() : generate()),
+    };
+    const generationBar = (className?: string) => <WorkbenchActionBar className={className} ink controls={<GenerationSettings disabled={screenBusy} />} action={generationAction} />;
     const referenceDrag = {
         onDragEnter: (event: DragEvent) => { event.preventDefault(); dragDepthRef.current += 1; if (event.dataTransfer.types.includes("Files")) setIsReferenceDragActive(true); },
         onDragOver: (event: DragEvent) => { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; },
@@ -803,10 +836,10 @@ export default function ImagePage() {
     return (
         <div className="@container/workbench relative flex h-full min-h-0 overflow-hidden bg-white text-[#111827] dark:bg-stone-950 dark:text-stone-100">
             <aside className="hidden w-[300px] shrink-0 @min-[1100px]/workbench:block @min-[1440px]/workbench:w-[320px]">
-                <GenerationHistoryPanel variant="rail" groupByDay logs={visibleLogs} activeLogId={previewLog?.id} onNew={startFresh} onSelectLog={(log) => void previewGenerationLog(log as GenerationLog)} />
+                <GenerationHistoryPanel variant="rail" groupByDay logs={visibleLogs} activeLogId={previewLog?.id} hasMore={historyHasMore} moreState={historyMoreState} onQuery={query => void refreshLogs(query)} onMore={() => void loadMoreLogs()} onNew={startFresh} onSelectLog={(log) => void previewGenerationLog(log as GenerationLog)} />
             </aside>
             {historyScreen ? <div className="absolute inset-0 z-20 min-h-0 bg-[#F9FAFB] @min-[1100px]/workbench:hidden dark:bg-stone-900">
-                <GenerationHistoryPanel variant="rail" groupByDay logs={visibleLogs} activeLogId={previewLog?.id} leading={<button type="button" className="grid size-9 place-items-center rounded-full bg-white text-[#111827] shadow-[0_1px_2px_rgba(16,24,40,.06)] dark:bg-stone-800 dark:text-stone-100" aria-label="返回创作" onClick={() => setHistoryScreen(false)}><ChevronLeft className="size-5" /></button>} onNew={() => { setHistoryScreen(false); startFresh(); }} onSelectLog={(log) => { setHistoryScreen(false); void previewGenerationLog(log as GenerationLog); }} />
+                <GenerationHistoryPanel variant="rail" groupByDay logs={visibleLogs} activeLogId={previewLog?.id} hasMore={historyHasMore} moreState={historyMoreState} onQuery={query => void refreshLogs(query)} onMore={() => void loadMoreLogs()} leading={<button type="button" className="grid size-9 place-items-center rounded-full bg-white text-[#111827] shadow-[0_1px_2px_rgba(16,24,40,.06)] dark:bg-stone-800 dark:text-stone-100" aria-label="返回创作" onClick={() => setHistoryScreen(false)}><ChevronLeft className="size-5" /></button>} onNew={() => { setHistoryScreen(false); startFresh(); }} onSelectLog={(log) => { setHistoryScreen(false); void previewGenerationLog(log as GenerationLog); }} />
             </div> : null}
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <header className="flex shrink-0 items-center justify-between gap-3 px-6 pb-3 pt-4 @min-[960px]/app:px-4">
@@ -820,7 +853,7 @@ export default function ImagePage() {
             </header>
             <main className="grok-scrollbar grid min-h-0 flex-1 grid-cols-1 overflow-y-auto @min-[1100px]/workbench:grid-cols-[minmax(320px,380px)_minmax(0,1fr)] @min-[1100px]/workbench:overflow-hidden">
                 <section className="contents">
-                    <div data-testid="generation-settings" className="grok-scrollbar flex min-w-0 flex-col border-b border-[#F3F4F6] px-6 py-5 dark:border-stone-800 @min-[960px]/app:px-5 @min-[1100px]/workbench:min-h-0 @min-[1100px]/workbench:overflow-y-auto @min-[1100px]/workbench:border-b-0 @min-[1100px]/workbench:border-r">
+                    <div data-testid="generation-settings" className={cn("grok-scrollbar flex min-w-0 flex-col border-b border-[#F3F4F6] px-6 dark:border-stone-800 @min-[960px]/app:px-5 @min-[1100px]/workbench:min-h-0 @min-[1100px]/workbench:overflow-y-auto @min-[1100px]/workbench:border-b-0 @min-[1100px]/workbench:border-r @min-[1100px]/workbench:py-5", results.length && !editorOpen && activeWorkbenchTab === "generate" ? "py-3" : "py-5")}>
                         {activeWorkbenchTab === "templates" ? (
                             <SceneTemplatePanel
                                 templateId={selectedTemplateId}
@@ -834,7 +867,13 @@ export default function ImagePage() {
                             >
                                 <GenerationSettings disabled={screenBusy} />
                             </SceneTemplatePanel>
-                        ) : <div data-image-paste className="space-y-5">
+                        ) : <>
+                            {results.length ? <button type="button" className="mb-3 flex h-10 w-full items-center gap-2 rounded-full bg-[#F3F4F6] px-3 text-left text-sm text-[#111827] @min-[1100px]/workbench:hidden dark:bg-stone-900 dark:text-stone-100" aria-expanded={editorOpen} onClick={() => setEditorOpen(value => !value)}>
+                                <span className="min-w-0 flex-1 truncate">{prompt.trim() || "未填写提示词"}</span>
+                                {references.slice(0, 3).map(item => <img key={item.id} src={item.dataUrl || (item.storageKey ? `/api/workspace/media/${item.storageKey}/content` : "")} alt="" className="size-4 shrink-0 rounded object-cover" />)}
+                                <span className="shrink-0 text-[#6B7280]">{editorOpen ? "收起" : "展开"}</span>
+                            </button> : null}
+                            <div data-image-paste className={cn("space-y-5", results.length && !editorOpen && "hidden @min-[1100px]/workbench:block")}>
                             <div>
                                 <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
                                     <span className="text-sm font-medium leading-5">{t("workbench.prompt")}</span>
@@ -867,13 +906,9 @@ export default function ImagePage() {
                                     <button type="button" className="block w-full rounded-lg px-3 py-2 text-left text-[13px] leading-5 text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40 dark:text-stone-100 dark:hover:bg-white/10" disabled={screenBusy || addingReferences} onClick={() => { setReferenceMenu(null); void addReferencesFromClipboard(); }}>{t("workbench.clipboard")}</button>
                                 </div> : null}
                             </div>
-                        </div>}
-                        {activeWorkbenchTab === "generate" ? (
-                            <WorkbenchActionBar ink
-                                controls={<GenerationSettings disabled={screenBusy} />}
-                                action={{ label: screenBusy ? t("workbench.generating") : results.some(item => item.status === "failed") ? t("workbench.retry") : previewLog ? t("workbench.regenerate") : t("workbench.generate"), icon: <Sparkles className="size-4" />, loading: screenBusy, disabled: screenBusy || (results.some(item => item.status === "failed") ? false : !canGenerate), onClick: () => void (results.some(item => item.status === "failed") ? retryFailed() : generate()) }}
-                            />
-                        ) : null}
+                        </div>
+                        </>}
+                        {activeWorkbenchTab === "generate" ? <div className="mt-auto hidden pt-6 @min-[1100px]/workbench:block">{generationBar("!mt-0 !pt-0")}</div> : null}
                     </div>
                     <div data-testid="generation-results" className="@container/results grok-scrollbar relative flex min-w-0 flex-col px-6 py-5 @min-[960px]/app:px-5 @min-[1100px]/workbench:min-h-0 @min-[1100px]/workbench:overflow-y-auto">
                         {historyOpening ? <div className="absolute inset-0 z-10 grid place-items-center bg-white/75 text-sm text-[#6B7280] dark:bg-stone-950/75" role="status">加载中</div> : null}
@@ -898,6 +933,7 @@ export default function ImagePage() {
                     </div>
                 </section>
             </main>
+            {activeWorkbenchTab === "generate" ? <div className="shrink-0 border-t border-[#F3F4F6] bg-white px-6 pt-3 pb-[max(12px,env(safe-area-inset-bottom))] @min-[1100px]/workbench:hidden dark:border-stone-800 dark:bg-stone-950">{generationBar("!mt-0 !pt-0")}</div> : null}
             </div>
             <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden" onChange={(event) => { void addReferences(event.target.files); event.target.value = ""; }} />
             <div ref={pasteCatcherRef} contentEditable suppressContentEditableWarning tabIndex={-1} aria-hidden="true" className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0" />
@@ -946,7 +982,7 @@ function ResultImageCard({
             <div className={`flex w-full cursor-zoom-in items-center justify-center overflow-hidden bg-[#FBFBFC] dark:bg-stone-950 ${fill ? "min-h-0 flex-1" : "shrink-0"}`} style={fill ? undefined : { aspectRatio: ratio }} role="button" tabIndex={0} aria-label="查看大图" onClick={onOpen} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(); } }}>
                 <Image preview={false} src={image.dataUrl} alt={t("imageWorkbench.resultAlt", { count: index + 1 })} classNames={{ root: fill ? "!flex !h-full !w-full !items-center !justify-center" : "!block !h-full !w-full", image: fill ? "!h-auto !max-h-full !w-auto !max-w-full !object-contain" : "!block !h-full !w-full !object-contain" }} />
             </div>
-            <div className="shrink-0 space-y-2 border-t border-stone-200 px-3 py-2.5 dark:border-stone-800">
+            <div className="hidden shrink-0 space-y-2 border-t border-stone-200 px-3 py-2.5 dark:border-stone-800 @min-[1100px]/workbench:block">
                 <div className="flex min-w-0 flex-wrap gap-x-2 gap-y-1 text-xs text-stone-500 dark:text-stone-400">
                     <span>
                         {image.width}x{image.height}

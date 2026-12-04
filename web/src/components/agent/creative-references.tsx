@@ -153,9 +153,9 @@ export function CreativeReferences({ threadId, references, onChange, disabled, c
     const preview = previewIndex !== null ? <ImageLightbox variant="light" images={previewImages} index={previewIndex} onIndex={setPreviewIndex} onClose={() => setPreviewIndex(null)} /> : null;
     const fileControl = <input hidden ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple onChange={event => { void upload(Array.from(event.target.files || [])); event.target.value = ""; }} />;
     const removeButton = (ref: CreativeReference) => onChange ? <button type="button" aria-label={`移除 ${ref.title}`} disabled={disabled || uploading} className="absolute right-1 top-1 grid size-5 place-items-center rounded-full !bg-white/80 !text-[#111827] opacity-0 shadow-sm backdrop-blur-[2px] transition-opacity hover:!bg-white focus-visible:opacity-100 group-hover:opacity-100 disabled:pointer-events-none [@media(pointer:coarse)]:opacity-100" onClick={(event) => { event.stopPropagation(); const next = references.filter(item => item.id !== ref.id); latestRefs.current = next; onChange(next); }}><X className="size-3" strokeWidth={2.25} /></button> : null;
-    const pickAsset = (payload: InsertAssetPayload) => {
+    const pickAsset = async (payload: InsertAssetPayload) => {
         if (payload.kind !== "image" || !payload.assetId) { message.warning("请选择图片素材"); return; }
-        const asset = useAssetStore.getState().assets.find(item => item.id === payload.assetId && item.kind === "image");
+        const asset = payload.assetId ? await useAssetStore.getState().find(payload.assetId) : undefined;
         if (!asset || asset.kind !== "image") { message.warning("请选择图片素材"); return; }
         void useExistingAsset(asset);
     };

@@ -15,6 +15,9 @@
 
 ## Development and Data
 
+- [HitFlare 本地体验服务拉起手册](hitflare/LOCAL_SERVICE_RUNBOOK.md)
+- [HitFlare v0.18.15 发布说明](hitflare/RELEASE_v0.18.15.md)
+
 - [HitFlare 服务化方案复审（基于 v0.18.3 线上代码）](hitflare/SERVICEIZATION_CURRENT_RELEASE_REVIEW.md)
 - [HitFlare 服务化阶段成果与验收记录](hitflare/SERVICEIZATION_STAGE_HISTORY.md)
 - [HitFlare 服务化分阶段开发与本地化测试计划](hitflare/SERVICEIZATION_PHASED_DEVELOPMENT_LOCAL_TEST_PLAN.md)
@@ -34,6 +37,10 @@
 - [HitFlare V3 视觉复审与通透材质样稿](hitflare/UI_VISUAL_REVIEW_V3.md)
 - [HitFlare V3 样稿与现网核对](hitflare/UI_LIVE_DESIGN_AUDIT_V3.md)
 - [HitFlare 界面任务分工](hitflare/UI_TASK_SPLIT.md)
+- [图片创作、Agent 创作与反推提示词加载优化方案（v0.18.15，待上线验收）](hitflare/HISTORY_AND_IMAGE_LOADING_OPTIMIZATION_PLAN.md)
+- [创作灵感与内容库加载优化方案（v0.18.15，待上线验收）](hitflare/INSPIRATION_AND_ASSET_LOADING_OPTIMIZATION_PLAN.md)
+- [加载优化验收用例与开发就绪评估（v0.18.15，待上线验收）](hitflare/LOADING_OPTIMIZATION_ACCEPTANCE_TEST_CASES.md)
+- [加载优化决策定稿（规则已实现，v0.18.15 待上线验收）](hitflare/LOADING_OPTIMIZATION_DECISIONS.md)
 - [HitFlare 窄屏适配需求](hitflare/NARROW_SCREEN_IMPLEMENTATION_PLAN.md)
 - [HitFlare 多租户多用户、数据隔离与权限方案](hitflare/MULTI_TENANT_USER_DATA_ISOLATION_PLAN.md)
 - [HitFlare 反推提示词功能方案](hitflare/REVERSE_PROMPT_FEATURE_PLAN.md)

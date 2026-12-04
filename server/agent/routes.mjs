@@ -11,7 +11,7 @@ import { createAgentModel, modelErrorMessage, AGENT_TIMEOUT_MS } from "./model.m
 import { validateProviderUrl } from "../provider-network.mjs";
 import { providerFailure } from "../call-metadata.mjs";
 import { PROTOCOL_VERSION, parse, checkVersion, sendSchema, draftSchema, editSchema, versionSchema, generateSchema, retrySchema, threadSchema, selectionSchema, importSchema, mediaAssetSchema } from "./schema.mjs";
-import { previewEdge, previewImage, sendCachedImage } from "../media-preview.mjs";
+import { cachedPreview, previewEdge, sendCachedImage } from "../media-preview.mjs";
 
 export async function createCreativeAgent({ dataDir, auth, workspace, model, generations, imageJobs }) {
     const store = await createAgentStore(dataDir);
@@ -28,7 +28,14 @@ export async function createCreativeAgent({ dataDir, auth, workspace, model, gen
             job.controller.abort(new Error("account-disabled"));
         }
     });
-    const publish = state => changes.emit("change", { userId: state.userId, threadId: state.id, revision: state.revision });
+    const publish = state => {
+        const messages = Array.isArray(state.messages) ? state.messages : [];
+        const runs = Array.isArray(state.runs) ? state.runs : [];
+        const last = [...messages].reverse().find(item => item?.note || item?.message || item?.goal);
+        changes.emit("change", { userId: state.userId, threadId: state.id, revision: state.revision, thread: { id: state.id, title: state.title, revision: state.revision, updatedAt: state.updatedAt, preview: last?.note || last?.message || last?.goal || "", running: runs.some(run => run.status === "running"), spoken: messages.some(item => item.role === "user" && item.content) } });
+    };
+    const publishMeta = state => changes.emit("change", { userId: state.userId, threadId: state.id, revision: state.revision, meta: true, thread: { id: state.id, title: state.title, revision: state.revision, updatedAt: state.updatedAt, preview: state.preview, running: state.running, spoken: state.spoken } });
+    const metaSnapshot = state => ({ protocolVersion: PROTOCOL_VERSION, metaOnly: true, thread: { ...state, messages: [], runs: [] }, assets: [] });
     const change = (owner, id, edit) => { const state = store.update(owner, id, edit); publish(state); return state; };
     function snapshot(state) {
         const ids = new Set(state.draft.referenceIds);
@@ -143,7 +150,7 @@ export async function createCreativeAgent({ dataDir, auth, workspace, model, gen
                 return;
             }
             if (path === "threads") {
-                if (req.method === "GET") return json(res, 200, { threads: store.list(user.id), selectedThreadId: store.selection(user.id) });
+                if (req.method === "GET") return json(res, 200, { ...store.list(user.id, { limit: url.searchParams.get("limit"), cursor: url.searchParams.get("cursor"), query: url.searchParams.get("q") }), active: store.active(user.id), selectedThreadId: store.selection(user.id) });
                 if (req.method === "POST") { const state = store.create(user.id); publish(state); return json(res, 201, snapshot(state)); }
             }
             if (path === "selection" && req.method === "PUT") { const input = parse(selectionSchema, await inputJson()); store.select(user.id, input.threadId); return json(res, 200, { success: true }); }
@@ -151,21 +158,27 @@ export async function createCreativeAgent({ dataDir, auth, workspace, model, gen
             const match = path.match(/^threads\/([^/]+)(?:\/(draft|assets|turns|plans)(?:\/([^/]+))?(?:\/(restore|handoff|cancel|retry|generate))?)?$/);
             if (!match) throw new InputError("接口不存在", 404);
             const [, id, section, itemId, action] = match;
-            const state = store.get(user.id, id);
-            if (!section && req.method === "GET") return json(res, 200, snapshot(state));
+            if (!section && req.method === "GET") {
+                const before = url.searchParams.get("before");
+                const page = store.messages(user.id, id, { before: before ? Number(before) : undefined, limit: Number(url.searchParams.get("limit") || 20) });
+                return json(res, 200, { ...snapshot(page.thread), nextBefore: page.nextBefore });
+            }
+            store.touch(user.id, id);
             if (!section && req.method === "PATCH") {
                 const input = parse(threadSchema, await inputJson());
-                return json(res, 200, snapshot(change(user.id, id, thread => { checkVersion(thread.revision, input.revision); thread.title = input.title; })));
+                const state = store.patchMeta(user.id, id, thread => { checkVersion(thread.revision, input.revision); thread.title = input.title; });
+                publishMeta(state);
+                return json(res, 200, metaSnapshot(state));
             }
             if (section === "draft" && req.method === "PUT") {
                 const input = parse(draftSchema, await inputJson());
                 store.references(user.id, id, input.referenceIds);
-                return json(res, 200, snapshot(change(user.id, id, thread => { checkVersion(thread.draft.version, input.version); thread.draft = { ...input, version: input.version + 1 }; })));
+                return json(res, 200, metaSnapshot(store.patchMeta(user.id, id, thread => { checkVersion(thread.draft.version, input.version); thread.draft = { ...input, version: input.version + 1 }; })));
             }
             if (section === "assets" && itemId && req.method === "GET") {
                 const asset = store.asset(user.id, id, itemId);
                 const edge = previewEdge(url.searchParams.get("edge"));
-                const preview = await previewImage(asset.bytes, asset.mime, edge);
+                const preview = await cachedPreview(dataDir, asset.bytes, asset.mime, edge);
                 const body = preview || { bytes: asset.bytes, mime: asset.mime };
                 return sendCachedImage(res, req, { ...body, etag: `"${asset.id}${edge ? ":" + edge : ""}"` });
             }

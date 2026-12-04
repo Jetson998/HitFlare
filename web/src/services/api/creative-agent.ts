@@ -14,7 +14,7 @@ export type CreativeRun = { turnId: string; itemId: string; retryOf?: string; st
 export type CreativeDraft = { message: string; referenceIds: string[]; version: number };
 export type CreativeThread = { id: string; userId: string; title: string; revision: number; updatedAt: string; messages: CreativeMessage[]; runs: CreativeRun[]; draft: CreativeDraft };
 export type CreativeSummary = Pick<CreativeThread, "id" | "title" | "revision" | "updatedAt"> & { preview: string; running: boolean; spoken?: boolean };
-export type CreativeSnapshot = { protocolVersion: number; thread: CreativeThread; assets: CreativeReference[] };
+export type CreativeSnapshot = { protocolVersion: number; thread: CreativeThread; assets: CreativeReference[]; nextBefore?: number | null; metaOnly?: boolean };
 export type CreativeHandoff = { userId: string; threadId: string; itemId: string; version: number; prompt: string; references: CreativeReference[] };
 
 export class CreativeApiError extends Error {

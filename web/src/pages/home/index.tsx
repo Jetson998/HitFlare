@@ -1,6 +1,6 @@
 import { ArrowRight, BotMessageSquare, Image as ImageIcon, Paperclip, Send, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Button, Card, Spin } from "antd";
+import { App, Button, Card, Spin } from "antd";
 import { Link, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
@@ -10,7 +10,7 @@ import { PromptCard } from "@/components/prompts/prompt-card";
 import { usePromptList } from "@/components/prompts/use-prompt-list";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { PromptDetailDialog } from "@/components/prompts/prompt-detail-dialog";
-import { ALL_PROMPTS_OPTION, type Prompt } from "@/services/api/prompts";
+import { ALL_PROMPTS_OPTION, fetchPromptDetail, type Prompt } from "@/services/api/prompts";
 import { fetchSceneTemplates } from "@/services/api/scene-templates";
 import { useConfigStore } from "@/stores/use-config-store";
 
@@ -21,10 +21,14 @@ export default function HomePage() {
     const navigate = useNavigate();
     const english = i18n.resolvedLanguage === "en-US";
     const templates = useQuery({ queryKey: ["scene-templates"], queryFn: fetchSceneTemplates });
-    const { query: inspirations, items } = usePromptList({ keyword: "", tags: [], category: ALL_PROMPTS_OPTION });
+    const { query: inspirations, items, preparing } = usePromptList({ keyword: "", tags: [], category: ALL_PROMPTS_OPTION });
     const examples = items.filter((item) => !item.templateId).slice(0, 12).map((item) => (item.title === "拍照解题" ? { ...item, coverUrl: PHOTO_SOLVER_COVER } : item));
+    const { message } = App.useApp();
     const [selectedPrompt, setSelectedPrompt] = useState<Prompt | null>(null);
     const copyText = useCopyText();
+    const loadPrompt = async (item: Prompt) => item.prompt ? item : fetchPromptDetail(item.sourceId, item.id);
+    const openPrompt = async (item: Prompt) => { try { setSelectedPrompt(await loadPrompt(item)); } catch (error) { message.error(error instanceof Error ? error.message : "灵感详情读取失败"); } };
+    const copyPrompt = async (item: Prompt) => { try { const detail = await loadPrompt(item); copyText(detail.prompt, t("common.promptCopied")); } catch (error) { message.error(error instanceof Error ? error.message : "灵感详情读取失败"); } };
     const config = useConfigStore((state) => state.config);
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -110,11 +114,9 @@ export default function HomePage() {
                     </div>
                     {examples.length > 0 ? (
                         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 @min-[1100px]/shell:grid-cols-4">
-                            {examples.map((item) => <PromptCard key={`${item.sourceId}:${item.id}`} item={item} compact onOpen={() => setSelectedPrompt(item)} onCopy={() => copyText(item.prompt, t("common.promptCopied"))} />)}
+                            {examples.map((item) => <PromptCard key={`${item.sourceId}:${item.id}`} item={item} compact onOpen={() => void openPrompt(item)} onCopy={() => void copyPrompt(item)} />)}
                         </div>
-                    ) : inspirations.isFetchingNextPage ? (
-                        <div className="flex h-48 items-center justify-center"><Spin /></div>
-                    ) : inspirations.isPending ? (
+                    ) : inspirations.isFetchingNextPage || inspirations.isPending || preparing ? (
                         <div className="flex h-48 items-center justify-center"><Spin /></div>
                     ) : (
                         <div className="px-6 py-10 text-center text-sm text-stone-500 dark:text-stone-400">

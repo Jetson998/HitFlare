@@ -26,7 +26,7 @@ export function generationRoutes(store,workspace,auth,imageJobs){return async(re
         return json(res,200,adminCallLogs(store,workspace,url.searchParams));
     }
     if(path==="/api/generations" && req.method==="POST")return json(res,201,{task:store.createTask(owner,await body(taskSchema))});
-    if(path==="/api/generations" && req.method==="GET"){const kind=url.searchParams.get("kind");if(!["image","video"].includes(kind))throw new InputError("生成类型无效",400);return json(res,200,{tasks:url.searchParams.get("summary")==="1"?store.summaries(owner,kind):store.list(owner,kind)});}
+    if(path==="/api/generations" && req.method==="GET"){const kind=url.searchParams.get("kind");if(!["image","video"].includes(kind))throw new InputError("生成类型无效",400);if(url.searchParams.get("active")==="1")return json(res,200,{tasks:store.activeSummaries(owner,kind)});if(url.searchParams.get("summary")==="1")return json(res,200,store.pageSummaries(owner,kind,{limit:url.searchParams.get("limit"),cursor:url.searchParams.get("cursor"),query:url.searchParams.get("q")}));return json(res,200,{tasks:store.list(owner,kind)});}
     let match=path.match(/^\/api\/generations\/([^/]+)$/);
     if(match && req.method==="GET")return json(res,200,{task:store.detail(owner,match[1])});
     if(match && req.method==="DELETE"){const result=store.stop(owner,match[1],true);imageJobs.abort(owner,match[1]);return json(res,200,result);}
