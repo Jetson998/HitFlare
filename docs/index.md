@@ -1,4 +1,4 @@
-# Infinite Canvas Documentation Index
+# HitFlare Documentation Index
 
 ## Overview
 
@@ -62,7 +62,7 @@
 ## Support and Security
 
 - [Report a Vulnerability](/docs/support/security)
-- [Sponsor the Project](/docs/support/sponsor)
+- [Support](/docs/support/sponsor)
 
 ## Project Progress
 

@@ -1,4 +1,4 @@
-# 无限画布文档索引
+# HitFlare 文档索引
 
 ## 项目介绍
 
@@ -45,7 +45,7 @@
 ## 支持与安全
 
 - [漏洞提交](/zh-CN/docs/support/security)
-- [赞助支持](/zh-CN/docs/support/sponsor)
+- [支持说明](/zh-CN/docs/support/sponsor)
 
 ## 项目进度
 
