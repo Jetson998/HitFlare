@@ -15,6 +15,11 @@
 
 光引（HitFlare）是独立账号的图片创作工作台。
 
+HitFlare is a self-hosted AI image workspace.
+It uses your own OpenAI-compatible API for text-to-image and image editing.
+A reference image can be reversed into a reusable prompt.
+A creative agent stays next to the work.
+
 > 热流即引，创作即闪耀。
 > Guided by Flare, Created to Shine.
 
