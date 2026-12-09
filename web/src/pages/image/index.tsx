@@ -728,10 +728,11 @@ export default function ImagePage() {
         viewedLogRef.current = null;
         setDetached(false);
         setRunning(true);
-        const kept = readClick(task.taskId) || Date.now();
-        flightsRef.current.set(task.taskId,{controller,results,startedAt:kept});
-        setStartedAt(kept);
-        setElapsedMs(Math.max(0, Date.now() - kept));
+        const retryStartedAt = Date.now();
+        rememberClick(task.taskId, retryStartedAt, true);
+        flightsRef.current.set(task.taskId,{controller,results,startedAt:retryStartedAt});
+        setStartedAt(retryStartedAt);
+        setElapsedMs(0);
         for (const target of targets) patchFlight(task.taskId, value => updateResultAt(value, target.index, { status: "pending", image: undefined, error: undefined }));
         try {
             await Promise.allSettled(targets.map(target => runGenerationSlot(target.index, lastSnapshotRef.current!, task, identity, controller.signal, previousOf(target.slotIndex)?.callId, target.slotIndex)));

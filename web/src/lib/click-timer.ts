@@ -15,9 +15,9 @@ export function readClick(id?: string) {
     return Number.isFinite(saved) && saved > 0 ? saved : 0;
 }
 
-export function rememberClick(id: string, startedAt: number) {
+export function rememberClick(id: string, startedAt: number, replace = false) {
     const existing = readClick(id);
-    if (!id || existing) return existing;
+    if (!id || (existing && !replace)) return existing;
     const all = readAll();
     all[id] = startedAt;
     const entries = Object.entries(all).filter(([, value]) => Number.isFinite(Number(value)) && Number(value) > 0).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 40);

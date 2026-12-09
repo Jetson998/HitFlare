@@ -12,6 +12,7 @@ import { dataUrlToFile } from "@/lib/image-utils";
 import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
 import { imageToDataUrl } from "@/services/image-storage";
 import { imageSizePresets, inferMediaScale } from "@/lib/media-size";
+import { isNanoBanana3, nanoBananaImageConfig } from "@/lib/nano-banana";
 import type { ReferenceImage } from "@/types/image";
 
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
@@ -223,6 +224,7 @@ export function openAIImageFields(config: AiConfig) {
 }
 
 function resolveGeminiImageConfig(config: AiConfig) {
+    if (isNanoBanana3(config.model)) return nanoBananaImageConfig(...nanoBananaSelection(config), Boolean(normalizeBackground(config.background)));
     const value = config.size.trim();
     const dimensions = parseImageDimensions(value);
     const ratio = dimensions ? `${dimensions.width}:${dimensions.height}` : value;
@@ -230,6 +232,13 @@ function resolveGeminiImageConfig(config: AiConfig) {
     const imageSize = supportsGeminiImageSize(config.model) ? resolveGeminiImageSize(config.quality, dimensions) : undefined;
     const image = { ...(aspectRatio ? { aspectRatio } : {}), ...(imageSize ? { imageSize } : {}) };
     return Object.keys(image).length ? { imageConfig: image } : {};
+}
+
+function nanoBananaSelection(config: AiConfig): [string, string] {
+    const value = config.size.trim();
+    if (!value || value.toLowerCase() === "auto") return ["auto", "auto"];
+    const parts = value.split(/\s+/, 2);
+    return value.includes(" ") ? [parts[0], parts[1]] : ["auto", value];
 }
 
 function closestGeminiAspectRatio(value: string) {
@@ -765,7 +774,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
             throw providerApiError(error,options?.generation?"图片模型请求未完成，请查看调用记录后手动处理":readAxiosError(error, apiText("requestFailed")),requestConfig.apiKey);
         }
     }
-    if (requestConfig.apiFormat === "gemini") {
+    if (requestConfig.apiFormat === "gemini" || isNanoBanana3(requestConfig.model)) {
         try {
             return await requestGeminiImages(requestConfig, prompt, [], n, options);
         } catch (error) {
@@ -826,7 +835,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
             throw providerApiError(error,options?.generation?"图片模型请求未完成，请查看调用记录后手动处理":readAxiosError(error, apiText("requestFailed")),requestConfig.apiKey);
         }
     }
-    if (requestConfig.apiFormat === "gemini") {
+    if (requestConfig.apiFormat === "gemini" || isNanoBanana3(requestConfig.model)) {
         try {
             return await requestGeminiImages(requestConfig, requestPrompt, references, n, options);
         } catch (error) {

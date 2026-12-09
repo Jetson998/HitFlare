@@ -4,6 +4,7 @@ import { workspaceRequest, workspaceJson, fetchRuntimeSecret } from "@/services/
 import { useUserStore } from "./use-user-store";
 import { nanoid } from "nanoid";
 import ipaddr from "ipaddr.js";
+import { isNanoBanana3 } from "@/lib/nano-banana";
 
 import i18n from "@/i18n";
 import { isCurrentUserAdmin, requireAdminAction } from "@/lib/permissions";
@@ -155,7 +156,7 @@ export function boolConfig(value: string, fallback: boolean) {
     return value ? value === "true" : fallback;
 }
 const AUDIO_KEYWORDS = ["audio", "tts", "speech", "voice", "music", "sound"];
-const IMAGE_KEYWORDS = ["seedream", "gpt-image", "image", "dall-e", "dalle", "imagen", "flux", "sdxl", "stable-diffusion", "midjourney"];
+const IMAGE_KEYWORDS = ["seedream", "gpt-image", "nano-banana", "image", "dall-e", "dalle", "imagen", "flux", "sdxl", "stable-diffusion", "midjourney"];
 
 /** Best-effort default capability for a freshly fetched model name; user can override in the channel editor. */
 export function guessCapability(name: string): ModelCapability {
@@ -206,7 +207,7 @@ export function resolveModelScript(config: AiConfig, value: string) {
 
 /** OpenAI-compatible image calls run on the server. Gemini and custom scripts stay in the browser. */
 export function imageRunsOnServer(config: AiConfig, value = config.model || config.imageModel) {
-    if (!value || resolveModelScript(config, value)) return false;
+    if (!value || resolveModelScript(config, value) || isNanoBanana3(modelOptionName(value))) return false;
     const found = findChannelModel(config, value);
     if (!found || found.channel.apiFormat === "gemini") return false;
     try {

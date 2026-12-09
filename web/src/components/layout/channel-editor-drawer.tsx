@@ -178,7 +178,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
 
 function isRecommendedModel(name: string) {
     const normalized = name.trim().toLowerCase().replace(/^models\//, "");
-    return normalized.startsWith("gpt-image-2") || normalized === "gpt-5.6-sol";
+    return normalized.startsWith("gpt-image-2") || normalized === "gpt-5.6-sol" || normalized === "gemini-nano-banana-3";
 }
 
 function mergeRecommendedModels(existing: ChannelModel[], recommended: string[]) {

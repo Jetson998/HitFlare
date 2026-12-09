@@ -5,6 +5,9 @@ description: Implemented changes that still need manual verification
 
 # Pending Tests
 
+- 图片创作失败后点重试，生成中的等待时间从这次点击开始，不再沿用第一次请求的开始时间。
+- 图片创作和 AI 创作选择 `gemini-nano-banana-3` 后，分辨率只显示 Auto、1K、2K、4K、8K，比例显示官方 14 种，不显示像素输入、16 像素对齐和输出格式。透明背景仍可开关。请求改为官方 `generateContent`，不再进入只接受 Imagen 的 `/images/generations`。未发起付费生成。
+
 - `v0.18.15` 已整理，待运维发布和上线验收。不要部署此前只替换前端的 `v0.18.14` 候选包。本次必须成套替换 `server/`、`shared/`、`web/dist`，安装服务端依赖后重启。工作区库迁到版本 5，反推库迁到版本 3，启动前自动备份。不要覆盖数据目录和钥匙，不要新建数据库。发布前线上仍是 `v0.18.13`，主脚本 `/assets/index-mieXILiK.js`。交接见 [v0.18.15 发布说明](../../../hitflare/RELEASE_v0.18.15.md)。
 
 - 上线后用现有管理员账号看图片历史、反推、内容库和创作灵感。不到 50 条时没有「加载更多」。10 Mbps、100 ms、5 次取样仍是上线后反馈。不要为验收发起付费生成，不要把本地测试账号数据写入生产库。

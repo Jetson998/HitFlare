@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions, readMediaDimensions } from "@/lib/media-size";
+import { isNanoBanana3, NANO_BANANA_RATIOS, NANO_BANANA_SCALES } from "@/lib/nano-banana";
 import { closedTransparentNotice, effectiveOutputFormat, isExtendedImageQualityModel, isImage26Model, restoredPngNotice, snapFrameDuration, type ImageOutputFormat } from "@/lib/image-output";
 import { type AiConfig } from "@/stores/use-config-store";
 
@@ -51,6 +52,9 @@ export function ImageSettingsPanel({ config, onConfigChange, onNotice, theme, sh
     const activeSize = config.size || "auto";
     const transparentBackground = config.background === "transparent";
     const formatModel = qualityModel || config.imageModel || config.model;
+    const nanoBanana = isNanoBanana3(formatModel);
+    const scaleOptions = nanoBanana ? NANO_BANANA_SCALES : mediaScaleOptions;
+    const ratioOptions = nanoBanana ? NANO_BANANA_RATIOS : mediaRatioOptions;
     const gifEnabled = isImage26Model(formatModel);
     const outputFormat = showOutputFormat ? effectiveOutputFormat(formatModel, config.outputFormat) : "png";
     const notify = (messages: string[]) => { if (messages.length) onNotice?.(messages); };
@@ -74,12 +78,16 @@ export function ImageSettingsPanel({ config, onConfigChange, onNotice, theme, sh
         }
         onConfigChange("background", "transparent");
     };
-    const selectedScale = inferMediaScale(activeSize);
-    const selectedRatio = inferMediaRatio(activeSize);
-    const dimensions = readMediaDimensions(activeSize, selectedScale, selectedRatio);
+    const nanoParts = activeSize.split(" ");
+    const nanoScale = NANO_BANANA_SCALES.includes(nanoParts[0]) ? nanoParts[0] : "auto";
+    const nanoRatioValue = activeSize.includes(" ") ? nanoParts[1] : activeSize;
+    const nanoRatio = NANO_BANANA_RATIOS.some((item) => item.value === nanoRatioValue) ? nanoRatioValue : "auto";
+    const selectedScale = nanoBanana ? nanoScale : inferMediaScale(activeSize);
+    const selectedRatio = nanoBanana ? nanoRatio : inferMediaRatio(activeSize);
+    const dimensions = nanoBanana ? { width: 0, height: 0 } : readMediaDimensions(activeSize, selectedScale, selectedRatio);
     const plain = tone === "plain";
     const muted = plain ? "#6B7280" : theme.node.muted;
-    const applySize = (scale: string, ratio: string) => onConfigChange("size", computeMediaSize(scale, ratio));
+    const applySize = (scale: string, ratio: string) => onConfigChange("size", nanoBanana ? (ratio === "auto" ? "auto" : scale === "auto" ? ratio : `${scale} ${ratio}`) : computeMediaSize(scale, ratio));
     const selectScale = (scale: string) => applySize(scale, selectedRatio === "auto" ? "1:1" : selectedRatio);
     const selectRatio = (ratio: string) => applySize(selectedScale, ratio);
     const updateDimension = (key: "width" | "height", value: number | null) => {
@@ -113,14 +121,14 @@ export function ImageSettingsPanel({ config, onConfigChange, onNotice, theme, sh
                 <div className="space-y-2">
                     <SettingTitle color={muted}>{t("settingsPanels.image.resolution")}</SettingTitle>
                     <div className={plain ? "grid grid-cols-4 gap-1.5" : "grid grid-cols-4 gap-2.5"}>
-                        {mediaScaleOptions.map((value) => (
+                        {scaleOptions.map((value) => (
                             <OptionPill key={value} selected={selectedScale === value} theme={theme} tone={tone} onClick={() => selectScale(value)}>
                                 {value === "auto" ? t("settingsPanels.common.auto") : value}
                             </OptionPill>
                         ))}
                     </div>
                 </div>
-                <div className="space-y-2">
+                {nanoBanana ? null : <div className="space-y-2">
                     <div className="flex items-center justify-between gap-3">
                         <SettingTitle color={muted}>{t("settingsPanels.image.size")}</SettingTitle>
                         <div className="flex items-center gap-2">
@@ -137,11 +145,11 @@ export function ImageSettingsPanel({ config, onConfigChange, onNotice, theme, sh
                         <ArrowLeftRight className={plain ? "size-3.5 text-[#98A2B3]" : "size-4 opacity-45"} />
                         <DimensionInput prefix="H" value={dimensions.height} disabled={selectedRatio === "auto"} theme={theme} tone={tone} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("height", value)} />
                     </div>
-                </div>
+                </div>}
                 <div className="space-y-2">
                     <SettingTitle color={muted}>{t("settingsPanels.image.aspectRatio")}</SettingTitle>
                     <div className={plain ? "grid grid-cols-4 gap-1.5" : "grid grid-cols-4 gap-2.5"}>
-                        {mediaRatioOptions.map((item) => {
+                        {ratioOptions.map((item) => {
                             const selected = selectedRatio === item.value;
                             const label = item.value === "auto" ? t("settingsPanels.common.auto") : item.value;
                             return plain ? (
@@ -159,7 +167,7 @@ export function ImageSettingsPanel({ config, onConfigChange, onNotice, theme, sh
                     </div>
                 </div>
 
-                {showOutputFormat ? <div className="space-y-2">
+                {showOutputFormat && !nanoBanana ? <div className="space-y-2">
                     <SettingTitle color={muted}>{t("settingsPanels.image.outputFormat")}</SettingTitle>
                     <div className={plain ? "grid grid-cols-4 gap-1.5" : "grid grid-cols-4 gap-2.5"}>
                         {(["png", "jpeg", "webp", "gif"] as const).map((format) => {
