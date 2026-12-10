@@ -118,9 +118,12 @@ export async function createWorkspaceStore(dataDir, keyring = process.env.HITFLA
     db.prepare("UPDATE model_calls SET status='interrupted',error_code='SERVICE_RESTARTED',finished_at=? WHERE status='running'").run(new Date().toISOString());
 
     function channelIdentity(owner, id) { return `${DEFAULT_TENANT_ID}:${owner}:${id}`; }
+    function channelModels(row) {
+        return JSON.parse(row.models_json).map(model => String(model?.name || "").trim().toLowerCase().replace(/^models\//, "") === "gemini-nano-banana-3" && (!model.capability || model.capability === "text") ? { ...model, capability: "image" } : model);
+    }
     function publicChannel(row) {
         return { id: row.id, name: row.name, baseUrl: row.base_url, apiFormat: row.api_format,
-            models: JSON.parse(row.models_json), hasApiKey: Boolean(row.encrypted_key), apiKeyMask: row.encrypted_key ? "••••••••" : "" };
+            models: channelModels(row), hasApiKey: Boolean(row.encrypted_key), apiKeyMask: row.encrypted_key ? "••••••••" : "" };
     }
     function channel(owner, id) {
         const row = db.prepare("SELECT * FROM channels WHERE tenant_id=? AND owner_user_id=? AND id=?").get(DEFAULT_TENANT_ID, owner, id);
@@ -159,7 +162,7 @@ export async function createWorkspaceStore(dataDir, keyring = process.env.HITFLA
     }
     function modelConfig(owner, id, model, capability) {
         const row = channel(owner, id);
-        const selected = JSON.parse(row.models_json).find(item => item.name === model);
+        const selected = channelModels(row).find(item => item.name === model);
         if (!selected) throw new InputError("所选模型不属于该渠道", 403);
         if (capability && selected.capability !== capability) throw new InputError("所选模型能力不符合当前任务要求", 403);
         return { ...runtimeSecret(owner, id), model };

@@ -248,7 +248,7 @@ export const useConfigStore = create<ConfigStore>()((set,get)=>({
         try {
         const [channels,preferences]=await Promise.all([workspaceRequest<{channels:ModelChannel[]}>("channels"),workspaceRequest<{preferences:Partial<AiConfig>}>("preferences")]);
         if(epoch!==configEpoch) return;
-        const safeChannels=channels.channels.map(channel=>({...channel,apiKey:""}));
+        const safeChannels=channels.channels.map(channel=>({...channel,apiKey:"",models:normalizeChannelModels(channel.models)}));
         const config={...defaultConfig,...preferences.preferences,channels:safeChannels,models:modelOptionsFromChannels(safeChannels)};
         config.imageModel=normalizeModelOptionValue(config.imageModel,safeChannels);
         config.videoModel=normalizeModelOptionValue(config.videoModel,safeChannels);
@@ -320,7 +320,8 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         const name = (typeof item === "string" ? item : item?.name || "").trim();
         if (!name || seen.has(name)) continue;
         seen.add(name);
-        const capability = typeof item === "string" ? guessCapability(name) : item.capability || guessCapability(name);
+        const stored = typeof item === "string" ? "" : item.capability;
+        const capability = isNanoBanana3(name) && (!stored || stored === "text") ? "image" : stored || guessCapability(name);
         const script = typeof item === "string" ? undefined : item.script?.trim() || undefined;
         result.push({ name, capability, script });
     }
