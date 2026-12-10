@@ -256,11 +256,12 @@ export async function createCreativeAgent({ dataDir, auth, workspace, model, gen
                         const config = workspace.modelConfig(user.id, input.image.channelId, input.image.model, "image");
                         const channel = workspace.listChannels(user.id).find(item => item.id === input.image.channelId);
                         const selected = channel?.models.find(item => item.name === input.image.model);
-                        if (config.apiFormat !== "openai" || !validateProviderUrl(config.baseUrl) || selected?.script?.trim()) throw new InputError("对话出图需使用公开地址、无自定义脚本的 OpenAI 图像渠道", 403);
+                        const nanoBanana = input.image.model.trim().toLowerCase().replace(/^models\//, "") === "gemini-nano-banana-3";
+                        if (selected?.script?.trim() || (!nanoBanana && (config.apiFormat !== "openai" || !validateProviderUrl(config.baseUrl)))) throw new InputError("对话出图需使用公开地址、无自定义脚本的 OpenAI 图像渠道", 403);
                         const prefs = workspace.preferences(user.id);
                         const count = Math.max(1, Math.min(10, Math.floor(Number(prefs.count) || 1)));
                         const fields = { ...(input.quality ? { quality: input.quality } : {}), ...(input.size ? { size: input.size } : {}), ...(input.background ? { background: input.background } : {}), ...(input.outputFormat ? { outputFormat: input.outputFormat } : {}), ...(input.frameCount ? { frameCount: input.frameCount } : {}), ...(input.frameDurationMs ? { frameDurationMs: input.frameDurationMs } : {}) };
-                        imageJobs.prepare(user.id, input.image.model, fields);
+                        if (!nanoBanana) imageJobs.prepare(user.id, input.image.model, fields);
                         const references = [];
                         for (const ref of current.content.references) {
                             const asset = store.asset(user.id, id, ref.id);
@@ -269,7 +270,7 @@ export async function createCreativeAgent({ dataDir, auth, workspace, model, gen
                         }
                         const task = generations.createTask(user.id, { clientRequestId: randomUUID(), kind: "image", channelId: input.image.channelId, model: input.image.model, prompt: current.content.prompt, requestedCount: count, params: { quality: input.quality || prefs.quality || "auto", size: input.size || "", count: String(count), background: input.background || "", outputFormat: input.outputFormat || "", frameCount: input.frameCount || "", frameDurationMs: input.frameDurationMs || "", systemPrompt: prefs.systemPrompt || "", imageModel: input.image.model }, references });
                         const next = change(user.id, id, thread => { const item = find(thread); if (item.imageTask?.taskId === "starting") item.imageTask = { taskId: task.taskId, planVersion: item.version }; });
-                        for (let slot = 0; slot < count; slot++) imageJobs.dispatch(user.id, task.taskId, { slotIndex: slot, ...fields });
+                        if (!nanoBanana) for (let slot = 0; slot < count; slot++) imageJobs.dispatch(user.id, task.taskId, { slotIndex: slot, ...fields });
                         return json(res, 202, snapshot(next));
                     } catch (error) {
                         try { change(user.id, id, thread => { const item = find(thread); if (item.imageTask?.taskId === "starting") delete item.imageTask; }); } catch {}

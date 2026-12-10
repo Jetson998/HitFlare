@@ -3,10 +3,14 @@ import { App } from "antd";
 import { RotateCcw } from "lucide-react";
 import { ImageLightbox } from "@/components/image-lightbox";
 import { CreativeApiError, creativeRequest, type CreativeMessage, type CreativePlan, type CreativeSnapshot } from "@/services/api/creative-agent";
-import { generationCallError, readGeneration, type GenerationOutput, type GenerationTask } from "@/services/api/generations";
-import { openAIImageFields } from "@/services/api/image";
+import { bindGenerationOutput, generationCallError, readGeneration, type GenerationOutput, type GenerationTask } from "@/services/api/generations";
+import { openAIImageFields, requestEdit, requestGeneration } from "@/services/api/image";
+import { uploadImage } from "@/services/image-storage";
+import { addImageToAssets } from "@/services/asset-library";
+import { sessionIdentity } from "@/services/api/workspace";
 import { useCreativeAgentStore } from "@/stores/use-creative-agent-store";
 import { mediaPreviewSrc } from "@/lib/media-preview";
+import { isNanoBanana3 } from "@/lib/nano-banana";
 import { decodeChannelModel, imageRunsOnServer, modelOptionName, useConfigStore } from "@/stores/use-config-store";
 import { CreativeReferences } from "./creative-references";
 import { WaitMarquee } from "./agent-bot-mark";
@@ -70,7 +74,7 @@ export function PlanImages({ item }: { item: CreativePlanItem }) {
     return <div className="space-y-2">
         {creating && <WaitMarquee text="图片创作中" seed={item.threadId} />}
         {images.length > 0 && <div className="flex w-full min-w-0 gap-3 overflow-x-auto">{images.map((image, index) => <button type="button" key={image.outputId} className="block size-32 shrink-0 overflow-hidden rounded-2xl" aria-label="查看大图" onClick={() => setOpen(index)}><img src={image.media!.mimeType === "image/gif" ? image.media!.url : mediaPreviewSrc(image.media!.url, 640)} alt={plan.goal} className="size-full object-cover" /></button>)}</div>}
-        {!generating && !images.length && <p className="text-sm text-[#6B7280]">{taskError || imageStatusText(task)}</p>}
+        {!creating && !images.length && <p className="text-sm text-[#6B7280]">{taskError || imageStatusText(task)}</p>}
         {open !== null && <ImageLightbox images={images.map((image, index) => ({ id: image.outputId, src: image.media!.url, thumb: mediaPreviewSrc(image.media!.url, 96), alt: plan.goal, filename: `${plan.goal.slice(0, 24) || "image"}-${index + 1}.${image.media!.mimeType.split("/")[1] || "png"}`, asset: { key: `image-result:${image.outputId}`, title: plan.goal.slice(0, 32) || `生成结果 ${index + 1}`, source: "Agent 创作", url: image.media!.url, storageKey: image.media!.storageKey || image.media!.id, width: image.media!.width, height: image.media!.height, bytes: image.media!.bytes, mimeType: image.media!.mimeType, metadata: { prompt: plan.prompt, goal: plan.goal, outputId: image.outputId } } }))} index={open} onIndex={setOpen} onClose={() => setOpen(null)} />}
     </div>;
 }
@@ -154,8 +158,10 @@ function useCreativePlan(item: CreativePlanItem, current: boolean) {
                 setTaskError("");
                 if (next.status === "running") timer = window.setTimeout(() => void tick(), 1000);
                 else if (useCreativeAgentStore.getState().imageRun?.itemId === item.itemId) useCreativeAgentStore.getState().setImageRun(null);
-            } catch {
-                if (!stopped) timer = window.setTimeout(() => void tick(), 1000);
+            } catch (error) {
+                if (stopped || useCreativeAgentStore.getState().owner !== owner) return;
+                setTaskError(error instanceof Error ? error.message : "出图状态读取失败");
+                if (useCreativeAgentStore.getState().imageRun?.itemId === item.itemId) useCreativeAgentStore.getState().setImageRun(null);
             }
         };
         void tick();
@@ -163,24 +169,32 @@ function useCreativePlan(item: CreativePlanItem, current: boolean) {
     }, [item.imageTask?.taskId, item.itemId, owner]);
     useEffect(() => {
         const taskId = item.imageTask?.taskId;
-        const failedCall = task?.calls.some(call => call.status === "failed" || call.status === "unknown");
-        const pending = Boolean(taskId && taskId !== "starting" && !task && !taskError);
-        const running = !failedCall && (taskId === "starting" || task?.status === "running" || pending);
+        const liveCall = task?.calls.some(call => ["prepared", "running", "accepted"].includes(call.status));
+        const live = Boolean(task && task.status === "running" && (task.calls.length === 0 || liveCall));
         const store = useCreativeAgentStore.getState();
-        if (running && taskId && taskId !== "starting") store.setImageRun({ threadId: item.threadId, itemId: item.itemId, taskId });
-        else if (!pending && store.imageRun?.itemId === item.itemId && store.imageRun.taskId !== "starting") store.setImageRun(null);
+        if (live && taskId && taskId !== "starting") store.setImageRun({ threadId: item.threadId, itemId: item.itemId, taskId });
+        else if (store.imageRun?.itemId === item.itemId && !live) store.setImageRun(null);
     }, [item.imageTask?.taskId, item.itemId, item.threadId, task, taskError]);
     const startGenerate = async () => {
         const config = useConfigStore.getState().config;
         const selected = config.imageModel;
-        if (!useConfigStore.getState().isAiConfigReady(config, selected) || !imageRunsOnServer(config, selected)) throw new Error("对话出图请在输入框选择公开地址的 OpenAI 图像模型");
+        const nanoBanana = isNanoBanana3(modelOptionName(selected));
+        if (!useConfigStore.getState().isAiConfigReady(config, selected) || (!nanoBanana && !imageRunsOnServer(config, selected))) throw new Error("对话出图请在输入框选择公开地址的 OpenAI 图像模型");
         const channelId = decodeChannelModel(selected)?.channelId || config.channels.find(channel => channel.models.some(model => model.name === modelOptionName(selected)))?.id;
         if (!channelId) throw new Error("请选择已保存的图像模型");
         useCreativeAgentStore.getState().setImageRun({ threadId: item.threadId, itemId: item.itemId, taskId: "starting" });
         try {
-            const snapshot = await creativeRequest<CreativeSnapshot>(owner, `threads/${item.threadId}/plans/${item.itemId}/generate`, "POST", { version: item.version, image: { channelId, model: modelOptionName(selected) }, ...openAIImageFields({ ...config, model: selected }) });
+            const size = config.size.trim();
+            const fields = nanoBanana
+                ? { ...(size && size.toLowerCase() !== "auto" ? { size } : {}), ...(config.background === "transparent" ? { background: "transparent" as const } : {}) }
+                : openAIImageFields({ ...config, model: selected });
+            const snapshot = await creativeRequest<CreativeSnapshot>(owner, `threads/${item.threadId}/plans/${item.itemId}/generate`, "POST", { version: item.version, image: { channelId, model: modelOptionName(selected) }, ...fields });
             if (useCreativeAgentStore.getState().owner !== owner) return;
             useCreativeAgentStore.getState().accept(snapshot);
+            if (!nanoBanana) return;
+            const taskId = snapshot.thread.messages.find(message => message.itemId === item.itemId)?.imageTask?.taskId;
+            if (!taskId || taskId === "starting") throw new Error("出图任务没有创建");
+            await runNanoBananaGeneration(taskId, selected);
         } catch (error) {
             if (useCreativeAgentStore.getState().imageRun?.itemId === item.itemId) useCreativeAgentStore.getState().setImageRun(null);
             throw error;
@@ -192,12 +206,37 @@ function useCreativePlan(item: CreativePlanItem, current: boolean) {
         void perform(startGenerate);
     };
     const images = task?.outputs.filter(output => output.media) || [];
-    const generating = item.imageTask?.taskId === "starting" || task?.status === "running" || Boolean(item.imageTask?.taskId && !task && !taskError);
+    const liveCall = task?.calls.some(call => ["prepared", "running", "accepted"].includes(call.status));
+    const generating = item.imageTask?.taskId === "starting" || Boolean(task && task.status === "running" && (task.calls.length === 0 || liveCall));
     const otherImageRunning = Boolean(imageRun && imageRun.threadId === item.threadId && imageRun.itemId !== item.itemId);
     const restore = () => modal.confirm({ title: "恢复 Agent 原方案？", content: "将恢复原始提示词和参考素材组合。", okText: "恢复原方案", cancelText: "取消", onOk: () => mutate(item.threadId, `/plans/${item.itemId}/restore`, "POST", { version: item.version }) });
     return { plan, edit, setEdit, patchPlan, save, generate, restore, busy, modified, optimizingPrompt, images, generating, task, taskError, otherImageRunning };
 }
 
+
+
+async function runNanoBananaGeneration(taskId: string, selected: string) {
+    const identity = sessionIdentity();
+    const task = await readGeneration(taskId);
+    const config = useConfigStore.getState().config;
+    const requestConfig = { ...config, model: selected, count: "1", size: task.params.size || config.size, background: task.params.background || "" };
+    const results = await Promise.allSettled(Array.from({ length: task.requestedCount }, (_, slotIndex) => (async () => {
+        const context = { taskId, slotIndex, sessionId: identity };
+        const images = task.references.length
+            ? await requestEdit(requestConfig, task.prompt, task.references, { generation: context })
+            : await requestGeneration(requestConfig, task.prompt, { generation: context });
+        for (const [outputIndex, image] of images.entries()) {
+            if (image.tracking?.ready && !image.tracking.ready()) throw new Error("生成调用记录尚未保存，请手动保存结果");
+            const stored = await uploadImage(image.dataUrl);
+            if (image.tracking && stored.storageKey) await bindGenerationOutput(context, image.tracking.callId, outputIndex, stored.storageKey);
+            try { await addImageToAssets(stored, { title: `生成图片 ${slotIndex + 1}`, origin: "generated", source: "AI 创作", metadata: { taskId, callId: image.tracking?.callId, outputIndex } }); }
+            catch { /* 图片已经绑定到方案，资产保存失败不重新请求模型 */ }
+        }
+        if (!images.length) throw new Error("模型没有返回图片");
+    })()));
+    const failed = results.find(item => item.status === "rejected");
+    if (failed?.status === "rejected" && results.every(item => item.status === "rejected")) throw failed.reason;
+}
 
 function PlanMark() {
     return <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-[#F3F4F6] dark:bg-stone-800" aria-hidden="true">

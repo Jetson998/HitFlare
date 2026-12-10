@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [修复] AI 创作里已经失败的出图不再一直显示「图片创作中」，状态读取失败时停止转圈并显示原因。
+- [修复] AI 创作选择 `gemini-nano-banana-3` 时改为浏览器调用 `generateContent`，不再要求 OpenAI 图片接口。
+
 ## v0.18.16
 
 - [修复] 已保存的 `gemini-nano-banana-3` 若仍是文本能力，读取时按图片处理，生成设置可以选到。
