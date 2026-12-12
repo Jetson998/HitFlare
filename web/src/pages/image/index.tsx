@@ -1,16 +1,17 @@
 import { ChevronLeft, Download, FolderPlus, ImagePlus, LoaderCircle, PenLine, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState, type DragEvent, type ReactNode, type Ref } from "react";
 import { App, Button, Image, Input, Modal, Tag, Typography } from "antd";
-import {reportGeneration,createGeneration,listGenerationSummaries,moreGenerationSummaries,activeGenerationSummaries,readGeneration,generationCallError,deleteGeneration,cancelGeneration,dispatchServerImage,waitServerImage,bindGenerationOutput,recordGenerationOperation,assertGenerationSession,type GenerationSummary,type GenerationTask,type GenerationCall,type GenerationContext,type OutputTracking} from "@/services/api/generations";
-import {sessionIdentity} from "@/services/api/workspace";
+import {reportGeneration,createGeneration,listGenerationSummaries,moreGenerationSummaries,activeGenerationSummaries,readGeneration,generationCallError,deleteGeneration,cancelGeneration,dispatchServerImage,waitServerImage,bindGenerationOutput,recordGenerationOperation,assertGenerationSession,type GenerationSummary,type GenerationTask,type GenerationCall,type GenerationContext,type OutputTracking,type GenerationVideo} from "@/services/api/generations";
+import {sessionIdentity,uploadServerMedia} from "@/services/api/workspace";
 import { saveAs } from "file-saver";
 import { useTranslation } from "react-i18next";
 
-import { imageRunsOnServer, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { isNanoBanana3 } from "@/lib/nano-banana";
+import { imageRunsOnServer, modelOptionName, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { nanoid } from "nanoid";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { readClick, rememberClick } from "@/lib/click-timer";
-import { openAIImageFields, requestEdit, requestGeneration } from "@/services/api/image";
+import { serverImageFields, requestEdit, requestGeneration } from "@/services/api/image";
 import { uploadImage } from "@/services/image-storage";
 import { addImageToAssets } from "@/services/asset-library";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
@@ -74,7 +75,7 @@ type GenerationLog = {
     statusTone?: "running" | "success" | "failed" | "neutral";
 };
 
-type GenerationSnapshot = { text: string; config: AiConfig; references: ReferenceImage[]; template?: CompiledTemplate };
+type GenerationSnapshot = { text: string; config: AiConfig; references: ReferenceImage[]; video?: GenerationVideo | File; template?: CompiledTemplate };
 
 type GenerationLogConfig = Pick<AiConfig, "model" | "imageModel" | "quality" | "size" | "count">;
 
@@ -97,9 +98,28 @@ function ReferenceAddSpinner() {
 
 const pasteShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘V" : "Ctrl+V";
 
+function videoFileFromDrop(file: File) {
+    return file.type.startsWith("video/") || /\.(mp4|webm|mov)$/i.test(file.name);
+}
+
+function httpUrl(value: string) {
+    const text = value.trim();
+    if (!text || /\s/.test(text)) return "";
+    try {
+        const url = new URL(text);
+        if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+        const target = `${url.pathname}${url.search}`.toLowerCase();
+        const image = /\.(png|jpe?g|webp|gif)(?:$|\?)/.test(target);
+        const video = /\.(mp4|webm|mov)(?:$|\?)/.test(target) || /(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(url.hostname);
+        return image || video ? text : "";
+    } catch {
+        return "";
+    }
+}
+
 function imageFilesFromPaste(data: DataTransfer | null) {
     if (!data) return [];
-    const typed = Array.from(data.files).filter(file => file.type.startsWith("image/"));
+    const typed = Array.from(data.files).filter(file => file.type.startsWith("image/") && !videoFileFromDrop(file));
     if (typed.length) return typed;
     const named = Array.from(data.files).flatMap(file => {
         const ext = file.name.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
@@ -121,11 +141,14 @@ export default function ImagePage() {
     const { message } = App.useApp();
     const { t } = useTranslation();
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const videoInputRef = useRef<HTMLInputElement>(null);
     const pasteCatcherRef = useRef<HTMLDivElement>(null);
     const pasteArmedRef = useRef(false);
     const pasteBlockedRef = useRef(false);
     const generateTabRef = useRef(true);
     const addPastedReferencesRef = useRef<(files: File[]) => void>(() => undefined);
+    const addPastedVideoRef = useRef<(file: File | null, url: string) => void>(() => undefined);
+    const addPastedImageUrlRef = useRef<(url: string) => void>(() => undefined);
     const dragDepthRef = useRef(0);
     const config = useConfigStore((state) => state.config);
     const effectiveConfig = useEffectiveConfig();
@@ -134,6 +157,11 @@ export default function ImagePage() {
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const [prompt, setPrompt] = useState("");
     const [references, setReferences] = useState<ReferenceImage[]>([]);
+    const [video, setVideo] = useState<GenerationVideo | File | null>(null);
+    const videoUrl = video && "uri" in video ? video.uri : "";
+    const videoLabel = video instanceof File ? video.name : video && ("uri" in video ? video.uri : video.name || "参考视频");
+    const [videoUrlOpen, setVideoUrlOpen] = useState(false);
+    const [videoUrlDraft, setVideoUrlDraft] = useState("");
     const [results, setResults] = useState<GenerationResult[]>([]);
     const [logs, setLogs] = useState<GenerationLog[]>([]);
     const [running, setRunning] = useState(false);
@@ -155,7 +183,7 @@ export default function ImagePage() {
     const [referencePreview, setReferencePreview] = useState<number | null>(null);
     const openReferenceMenu = (x: number, y: number) => {
         const width = 144;
-        const height = 132;
+        const height = isNanoBanana3(modelOptionName(model)) ? 180 : 88;
         setReferenceMenu({ x: Math.max(8, Math.min(x, window.innerWidth - width - 8)), y: Math.max(8, Math.min(y, window.innerHeight - height - 8)) });
     };
     useEffect(() => {
@@ -170,23 +198,30 @@ export default function ImagePage() {
     useEffect(() => {
         const onPaste = (event: ClipboardEvent) => {
             if (!generateTabRef.current || pasteBlockedRef.current) return;
-            const files = imageFilesFromPaste(event.clipboardData);
+            const data = event.clipboardData;
             const target = event.target instanceof Node ? event.target : null;
             const catcher = pasteCatcherRef.current;
             const onCatcher = Boolean(catcher && target && (target === catcher || catcher.contains(target)));
-            if (!files.length) {
+            const inComposer = target instanceof Element && Boolean(target.closest("[data-image-paste]"));
+            const active = inComposer || pasteArmedRef.current || onCatcher;
+            if (!active) return;
+            const files = imageFilesFromPaste(data);
+            const video = Array.from(data?.files || []).find(videoFileFromDrop) || null;
+            const pastedUrl = httpUrl(data?.getData("text/plain") || "");
+            const imageUrl = /\.(png|jpe?g|webp|gif)(?:$|\?)/i.test(pastedUrl);
+            if (!files.length && !video && !pastedUrl) {
                 if (pasteArmedRef.current && onCatcher) {
                     pasteArmedRef.current = false;
                     message.error(i18n.t("imageWorkbench.clipboardEmpty"));
                 }
                 return;
             }
-            const inComposer = target instanceof Element && Boolean(target.closest("[data-image-paste]"));
-            if (!inComposer && !pasteArmedRef.current && !onCatcher) return;
             event.preventDefault();
             pasteArmedRef.current = false;
             if (catcher) catcher.textContent = "";
-            addPastedReferencesRef.current(files);
+            if (files.length) addPastedReferencesRef.current(files);
+            if (imageUrl) addPastedImageUrlRef.current(pastedUrl);
+            if (video || (pastedUrl && !imageUrl)) addPastedVideoRef.current(video, imageUrl ? "" : pastedUrl);
         };
         window.addEventListener("paste", onPaste, true);
         return () => window.removeEventListener("paste", onPaste, true);
@@ -253,11 +288,27 @@ export default function ImagePage() {
         flightsRef.current.clear();
         controllerRef.current=null;
         activeTaskRef.current=null;lastSnapshotRef.current=null;generationLockRef.current=false;followLiveRef.current=true;viewedLogRef.current=null;liveResultsRef.current=[];
-        setDetached(false);setResults([]);setLogs([]);setRunning(false);setPreviewLog(null);setPrompt("");setReferences([]);
+        setDetached(false);setResults([]);setLogs([]);setRunning(false);setPreviewLog(null);setPrompt("");setReferences([]);setVideo(null);setVideoUrlOpen(false);
         void refreshLogs().catch(error=>message.error(error.message));
         // Refresh, logout, and leaving the page only stop this page's wait. The server keeps the provider socket until the user cancels.
         return ()=>{ flightsRef.current.forEach(flight => flight.controller.abort()); flightsRef.current.clear(); };
     }, [currentSession]);
+
+    const addImageUrl = async (url: string) => {
+        const identity = useUserStore.getState().user?.sessionId;
+        beginAddingReferences();
+        try {
+            const image = await uploadImage(url);
+            if (useUserStore.getState().user?.sessionId !== identity) return;
+            const name = url.split("/").pop()?.split("?")[0] || "reference.png";
+            await addImageToAssets(image, { title: name, origin: "upload", source: "图片创作" });
+            setReferences(value => [...value, { id: nanoid(), name, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey }]);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "图片地址读取失败");
+        } finally {
+            endAddingReferences();
+        }
+    };
 
     const addReferences=async(files?:FileList|File[]|null)=>{
         const selected=Array.from(files || []).filter(file=>file.type.startsWith("image/"));
@@ -334,7 +385,9 @@ export default function ImagePage() {
         setEditorOpen(false);
 
         try {
-            if (imageRunsOnServer(snapshot.config)) openAIImageFields(snapshot.config);
+            const server = imageRunsOnServer(snapshot.config);
+            if (isNanoBanana3(modelOptionName(snapshot.config.model)) && !server) throw new Error("Banana 出图请选择公开地址、无自定义脚本的渠道");
+            if (server) serverImageFields(snapshot.config);
         } catch (error) {
             const text = error instanceof Error ? error.message : t("imageWorkbench.invalidParams");
             message.error({ content: text, duration: 2.5 });
@@ -361,7 +414,14 @@ export default function ImagePage() {
         const identity=sessionIdentity(),controller=new AbortController();controllerRef.current=controller;
         let createdTaskId="";
         try {
-            const task=await createGeneration("image",{...snapshot.config,count:String(generationCount)},text,snapshot.references,generationCount);
+            let video = snapshot.video;
+            if (video instanceof File) {
+                const media = await uploadServerMedia(video, "video", controller.signal);
+                video = {storageKey: media.id, name: video.name};
+            }
+            assertGenerationSession(identity);
+            controller.signal.throwIfAborted();
+            const task=await createGeneration("image",{...snapshot.config,count:String(generationCount)},text,snapshot.references,generationCount,video);
             createdTaskId=task.taskId;
             rememberClick(task.taskId, batchStartedAt);
             assertGenerationSession(identity);
@@ -379,9 +439,11 @@ export default function ImagePage() {
         } catch(error) {
             if(useUserStore.getState().user?.sessionId===identity && !controller.signal.aborted && followLiveRef.current){const text=error instanceof Error?error.message:"生成记录创建失败，模型请求未发送";patchLive(value=>value.map(item=>item.status==="pending"?{...item,status:"failed",error:text}:item));message.error(text);}
         } finally {
-            if(useUserStore.getState().user?.sessionId===identity && createdTaskId){
-                flightsRef.current.delete(createdTaskId);
-                if(activeTaskRef.current?.taskId===createdTaskId){bindViewed();setRunning(false);generationLockRef.current=false;}
+            if(useUserStore.getState().user?.sessionId===identity){
+                if(createdTaskId) flightsRef.current.delete(createdTaskId);
+                if(activeTaskRef.current?.taskId===createdTaskId || (!createdTaskId && controllerRef.current===controller && !activeTaskRef.current)){
+                    bindViewed();setRunning(false);generationLockRef.current=false;
+                }
             }
         }
     };
@@ -484,6 +546,8 @@ export default function ImagePage() {
         setResults([]);
         setPrompt("");
         setReferences([]);
+        setVideo(null);
+        setVideoUrlOpen(false);
         setActiveWorkbenchTab("generate");
         if (generationLockRef.current || flightsRef.current.size) {
             followLiveRef.current = false;
@@ -539,6 +603,8 @@ export default function ImagePage() {
         setPreviewLog(log);
         setPrompt(log.prompt);
         setReferences(log.references || []);
+        setVideo(log.task?.video || null);
+        setVideoUrlOpen(false);
         applyLogConfig(log);
         setResults(log.task ? imageTaskResults(log.task) : log.images.map(image => ({ id: image.id, status: "success" as const, image })));
     };
@@ -599,6 +665,8 @@ export default function ImagePage() {
         setHistoryScreen(false);
         setPrompt(log.prompt);
         setReferences(log.references || []);
+        setVideo(log.task?.video || null);
+        setVideoUrlOpen(false);
         if (log.config.imageModel || log.model) updateConfig("imageModel", log.config.imageModel || log.model);
         if (log.config.quality) updateConfig("quality", log.config.quality);
         if (log.config.size) updateConfig("size", log.config.size);
@@ -633,7 +701,7 @@ export default function ImagePage() {
             openConfigDialog(true);
             return null;
         }
-        return { text, config: { ...effectiveConfig, model, count: "1" }, references: [...references] };
+        return { text, config: { ...effectiveConfig, model, count: "1" }, references: [...references], video: isNanoBanana3(modelOptionName(model)) ? video || undefined : undefined };
     };
 
     const watchServerTask=async(taskId:string,signal:AbortSignal)=>{
@@ -668,7 +736,7 @@ export default function ImagePage() {
         const started=performance.now(),context:GenerationContext={taskId:task.taskId,slotIndex,sessionId:identity,signal,retryOfCallId,warning:text=>message.warning(text)};
         try {
             if(imageRunsOnServer(snapshot.config)){
-                await dispatchServerImage(task.taskId,{slotIndex,...openAIImageFields(snapshot.config),...(retryOfCallId?{retryOfCallId}:{})},identity);
+                await dispatchServerImage(task.taskId,{slotIndex,...serverImageFields(snapshot.config),...(retryOfCallId?{retryOfCallId}:{})},identity);
                 const done=await waitServerImage(task.taskId,slotIndex,identity,signal);
                 rememberDetail(done.task);
                 assertGenerationSession(identity);if(signal.aborted)throw new DOMException("已取消","AbortError");
@@ -679,7 +747,8 @@ export default function ImagePage() {
                 patchFlight(task.taskId,value=>updateResultAt(value,index,{status:"success",image:next}));return next;
             }
             const isEdit=snapshot.template?snapshot.template.endpoint==="edits":snapshot.references.length>0;
-            const images=isEdit?await requestEdit(snapshot.config,snapshot.text,snapshot.references,{signal,generation:context}):await requestGeneration(snapshot.config,snapshot.text,{signal,generation:context});
+            const requestOptions={signal,generation:context};
+            const images=isEdit?await requestEdit(snapshot.config,snapshot.text,snapshot.references,requestOptions):await requestGeneration(snapshot.config,snapshot.text,requestOptions);
             assertGenerationSession(identity);
             const image=images[0];if(!image)throw new Error(t("imageWorkbench.missingResult"));
             let next:GeneratedImage={id:image.id,dataUrl:image.dataUrl,durationMs:performance.now()-started,width:0,height:0,bytes:0,tracking:image.tracking,context,generation:{source:snapshot.template?"scene-template":"image-page",prompt:snapshot.text,model:snapshot.config.model,size:snapshot.config.size,quality:snapshot.config.quality,background:snapshot.config.background,references:snapshot.references,template:snapshot.template,taskId:task.taskId,callId:image.tracking?.callId,outputIndex:0}};
@@ -815,6 +884,17 @@ export default function ImagePage() {
     pasteBlockedRef.current = screenBusy;
     generateTabRef.current = activeWorkbenchTab === "generate";
     addPastedReferencesRef.current = (files) => { void addReferences(files); };
+    addPastedImageUrlRef.current = (url) => { void addImageUrl(url); };
+    addPastedVideoRef.current = (file, url) => {
+        const videoUrlText = url && (/\.(mp4|webm|mov)(?:$|\?)/i.test(url) || /youtube\.com|youtu\.be/i.test(url));
+        if (!file && !videoUrlText) return;
+        if (!isNanoBanana3(modelOptionName(model))) {
+            message.warning("视频生成图片仅支持 gemini-nano-banana-3");
+            return;
+        }
+        setVideo(file || {uri: url});
+        setVideoUrlOpen(false);
+    };
     const openReferenceMenuFrom = (event: { clientX: number; clientY: number; currentTarget: HTMLElement }) => {
         if (screenBusy || addingReferences) return;
         openReferenceMenu(event.clientX, event.clientY);
@@ -831,7 +911,7 @@ export default function ImagePage() {
         onDragEnter: (event: DragEvent) => { event.preventDefault(); dragDepthRef.current += 1; if (event.dataTransfer.types.includes("Files")) setIsReferenceDragActive(true); },
         onDragOver: (event: DragEvent) => { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; },
         onDragLeave: (event: DragEvent) => { event.preventDefault(); dragDepthRef.current = Math.max(0, dragDepthRef.current - 1); if (!dragDepthRef.current) setIsReferenceDragActive(false); },
-        onDrop: (event: DragEvent) => { event.preventDefault(); event.stopPropagation(); dragDepthRef.current = 0; setIsReferenceDragActive(false); setReferenceMenu(null); void addReferences(event.dataTransfer.files); },
+        onDrop: (event: DragEvent) => { event.preventDefault(); event.stopPropagation(); dragDepthRef.current = 0; setIsReferenceDragActive(false); setReferenceMenu(null); const dropped = Array.from(event.dataTransfer.files); const video = dropped.find(videoFileFromDrop); const url = httpUrl(event.dataTransfer.getData("text/uri-list") || event.dataTransfer.getData("text/plain")); if (video) addPastedVideoRef.current(video, ""); else if (url && !dropped.length) addPastedVideoRef.current(null, url); void addReferences(dropped); },
     };
 
     return (
@@ -883,7 +963,7 @@ export default function ImagePage() {
                             </div>
                             <div className="min-w-0">
                                 <div className="mb-2"><span className="text-sm font-medium leading-5">{t("imageWorkbench.references")}</span></div>
-                                <div className={`overflow-hidden rounded-2xl border px-3 py-3 transition-colors dark:border-stone-700 ${isReferenceDragActive ? "border-[#111827] bg-[#F3F4F6] dark:border-stone-100 dark:bg-stone-900" : "border-[#E6E8EE]"}`} {...referenceDrag}>
+                                <div className={`overflow-hidden rounded-2xl border px-3 py-3 transition-colors dark:border-stone-700 ${isReferenceDragActive ? "border-[#111827] bg-[#F3F4F6] dark:border-stone-100 dark:bg-stone-900" : "border-[#E6E8EE]"}`} {...referenceDrag} onContextMenu={(event) => { if (screenBusy || addingReferences) return; event.preventDefault(); openReferenceMenu(event.clientX, event.clientY); }}>
                                     {references.length ? <div className="grid grid-cols-[repeat(auto-fill,minmax(4rem,1fr))] gap-2">
                                         <button type="button" aria-label="添加参考图" aria-expanded={Boolean(referenceMenu)} aria-busy={addingReferences} disabled={screenBusy || addingReferences} className={`grid aspect-square w-full place-items-center self-start rounded-xl transition-colors ${addingReferences ? "border border-[#E6E8EE] bg-white dark:border-stone-700 dark:bg-stone-950" : "bg-[#F3F4F6] text-[#374151] hover:bg-[#E5E7EB] hover:text-[#111827] disabled:opacity-40 dark:bg-stone-800 dark:text-stone-200 dark:hover:bg-stone-700"}`} onClick={openReferenceMenuFrom}>
                                             {addingReferences ? <ReferenceAddSpinner /> : <Plus className="size-5" />}
@@ -904,8 +984,21 @@ export default function ImagePage() {
                                 {referenceMenu ? <div className="fixed z-[1300] w-36 rounded-2xl bg-white p-1 shadow-[0_12px_40px_rgba(15,23,42,.1)] dark:bg-stone-900" style={{ left: referenceMenu.x, top: referenceMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
                                     <button type="button" className="block w-full rounded-lg px-3 py-2 text-left text-[13px] leading-5 text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40 dark:text-stone-100 dark:hover:bg-white/10" disabled={screenBusy || addingReferences} onClick={() => { setReferenceMenu(null); fileInputRef.current?.click(); }}>上传参考图</button>
                                     <button type="button" className="block w-full rounded-lg px-3 py-2 text-left text-[13px] leading-5 text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40 dark:text-stone-100 dark:hover:bg-white/10" disabled={screenBusy || addingReferences} onClick={() => { setReferenceMenu(null); setAssetPickerOpen(true); }}>我的资产</button>
-                                    <button type="button" className="block w-full rounded-lg px-3 py-2 text-left text-[13px] leading-5 text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40 dark:text-stone-100 dark:hover:bg-white/10" disabled={screenBusy || addingReferences} onClick={() => { setReferenceMenu(null); void addReferencesFromClipboard(); }}>{t("workbench.clipboard")}</button>
+                                    {isNanoBanana3(modelOptionName(model)) ? <>
+                                        <div className="mx-2 my-1 border-t border-[#E6E8EE] dark:border-stone-700" />
+                                        <button type="button" className="block w-full rounded-lg px-3 py-2 text-left text-[13px] leading-5 text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40 dark:text-stone-100 dark:hover:bg-white/10" disabled={screenBusy} onClick={() => { setReferenceMenu(null); videoInputRef.current?.click(); }}>上传视频</button>
+                                        <button type="button" className="block w-full rounded-lg px-3 py-2 text-left text-[13px] leading-5 text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40 dark:text-stone-100 dark:hover:bg-white/10" disabled={screenBusy} onClick={() => { setReferenceMenu(null); setVideoUrlDraft(videoUrl); setVideoUrlOpen(true); }}>上传视频 URL</button>
+                                    </> : null}
                                 </div> : null}
+                                {isNanoBanana3(modelOptionName(model)) && videoLabel ? <div className="mt-2 flex items-center gap-2">
+                                    <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-[#111827] dark:text-stone-100">{videoLabel}</span>
+                                    <button type="button" className="shrink-0 text-[13px] leading-5 text-[#6B7280] disabled:opacity-40" disabled={screenBusy} onClick={() => setVideo(null)}>移除</button>
+                                </div> : null}
+                                {isNanoBanana3(modelOptionName(model)) && videoUrlOpen ? <form className="mt-2 flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); const next = videoUrlDraft.trim(); if (next) { try { const url = new URL(next); if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("bad"); } catch { message.error("视频地址需要是 http 或 https 链接"); return; } setVideo({uri: next}); } setVideoUrlOpen(false); }}>
+                                    <input autoFocus value={videoUrlDraft} onChange={(event) => setVideoUrlDraft(event.target.value)} placeholder="YouTube 或公开视频地址" disabled={screenBusy} className="min-w-0 flex-1 bg-transparent text-sm leading-6 text-[#111827] outline-none placeholder:text-[#BFBFBF] dark:text-stone-100" />
+                                    <button type="submit" className="shrink-0 text-[13px] leading-5 text-[#111827] disabled:opacity-40 dark:text-stone-100" disabled={screenBusy}>使用</button>
+                                    <button type="button" className="shrink-0 text-[13px] leading-5 text-[#6B7280]" disabled={screenBusy} onClick={() => setVideoUrlOpen(false)}>取消</button>
+                                </form> : null}
                             </div>
                         </div>
                         </>}
@@ -937,6 +1030,7 @@ export default function ImagePage() {
             {activeWorkbenchTab === "generate" ? <div className="shrink-0 border-t border-[#F3F4F6] bg-white px-6 pt-3 pb-[max(12px,env(safe-area-inset-bottom))] @min-[1100px]/workbench:hidden dark:border-stone-800 dark:bg-stone-950">{generationBar("!mt-0 !pt-0")}</div> : null}
             </div>
             <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden" onChange={(event) => { void addReferences(event.target.files); event.target.value = ""; }} />
+            <input ref={videoInputRef} type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (!file) return; if (!(file.type.startsWith("video/") || /\.(mp4|webm|mov)$/i.test(file.name))) { message.warning("请选择 mp4、webm 或 mov 视频"); return; } setVideo(file); setVideoUrlOpen(false); }} />
             <div ref={pasteCatcherRef} contentEditable suppressContentEditableWarning tabIndex={-1} aria-hidden="true" className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0" />
             <AssetPickerModal imageOnly open={assetPickerOpen} onClose={()=>setAssetPickerOpen(false)} onInsert={asset=>{
                 if(asset.kind!=="image") {message.warning("请选择图片资产");return;}

@@ -6,7 +6,8 @@ import type {ReferenceImage} from "@/types/image";
 
 export type GenerationCall = {callId:string;taskId:string;slotIndex:number;attemptNo:number;retryOfCallId:string|null;status:string;model:string;createdAt:string;dispatchedAt?:string|null;finishedAt?:string|null;durationMs:number|null;providerTaskId:string|null;provider?:"openai"|"gemini"|"plugin";upstreamHttpStatus:number|null;upstreamErrorCode:string|number|null;upstreamErrorMessage?:string|null;usage:Record<string,unknown>|null;executionMode?:string};
 export type GenerationOutput = {outputId:string;callId:string;outputIndex:number;saveStatus:string;media:ServerMedia|null};
-export type GenerationTask = {taskId:string;kind:"image"|"video";channelId:string;model:string;createdAt:string;status:string;prompt:string;params:Partial<AiConfig>;references:ReferenceImage[];requestedCount:number;calls:GenerationCall[];outputs:GenerationOutput[];saveStatus:string};
+export type GenerationVideo = {storageKey:string;name?:string} | {uri:string};
+export type GenerationTask = {taskId:string;kind:"image"|"video";channelId:string;model:string;createdAt:string;status:string;prompt:string;params:Partial<AiConfig>;references:ReferenceImage[];video?:GenerationVideo;requestedCount:number;calls:GenerationCall[];outputs:GenerationOutput[];saveStatus:string};
 export type GenerationSummary = {taskId:string;kind:"image"|"video";channelId:string;model:string;createdAt:string;status:string;prompt:string;params:Partial<AiConfig>;requestedCount:number;successCount:number;failCount:number;durationMs:number;thumbMediaId:string|null;saveStatus:string;serverHeld:boolean;hasCalls:boolean};
 export type GenerationContext = {taskId:string;slotIndex:number;sessionId:string;retryOfCallId?:string;callId?:string;dispatchedCallId?:string;additionalCall?:boolean;pluginCalls?:string[];pluginSources?:Map<string,{callId:string;outputIndex:number}|null>;completed?:boolean;startedAt?:number;completePersist?:()=>Promise<void>;signal?:AbortSignal;warning?:(message:string)=>void};
 export type OutputTracking = {callId:string;outputIndex:number;persist:()=>Promise<void>;ready?:()=>boolean};
@@ -20,11 +21,11 @@ export async function generationRequest<T>(path:string,method="GET",body?:unknow
     return data as T;
 }
 export function assertGenerationSession(identity:string) {if(useUserStore.getState().user?.sessionId!==identity) throw new WorkspaceApiError("登录账号已改变，请重新操作",403);}
-export async function createGeneration(kind:"image"|"video",config:AiConfig,prompt:string,references:ReferenceImage[],requestedCount:number) {
+export async function createGeneration(kind:"image"|"video",config:AiConfig,prompt:string,references:ReferenceImage[],requestedCount:number,video?:GenerationVideo) {
     const model=config.model || (kind==="image"?config.imageModel:config.videoModel),channel=resolveModelChannel(config,model);
     const fields=["model","imageModel","videoModel","quality","size","count","background","outputFormat","frameCount","frameDurationMs","vquality","videoSeconds","videoGenerateAudio","videoWatermark","videoMode","systemPrompt","reasoningEffort"] as const;
     const params=Object.fromEntries(fields.map(key=>[key,config[key]]));
-    return (await generationRequest<{task:GenerationTask}>("","POST",{clientRequestId:crypto.randomUUID(),kind,channelId:channel.id,model:modelOptionName(model),prompt,requestedCount,params,references:references.map(({id,name,type,storageKey})=>({id,name,type,storageKey}))})).task;
+    return (await generationRequest<{task:GenerationTask}>("","POST",{clientRequestId:crypto.randomUUID(),kind,channelId:channel.id,model:modelOptionName(model),prompt,requestedCount,params,...(video ? {video} : {}),references:references.map(({id,name,type,storageKey})=>({id,name,type,storageKey}))})).task;
 }
 export const listGenerations=async(kind:"image"|"video")=>(await generationRequest<{tasks:GenerationTask[]}>(`?kind=${kind}`)).tasks;
 export const listGenerationSummaries=async(kind:"image"|"video",query="")=>(await generationRequest<{tasks:GenerationSummary[];nextCursor:string|null;total:number}>(`?kind=${kind}&summary=1&limit=50${query?`&q=${encodeURIComponent(query)}`:""}`));

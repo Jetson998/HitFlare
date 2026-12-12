@@ -2,8 +2,11 @@
 
 ## Unreleased
 
+- [调整] 图片创作的 Banana 视频由服务端随 `generateContent` 发送：公开地址用 `fileData`，本地视频用 `inlineData`；刷新后重试保留原视频。
+- [调整] 图片创作的 Banana 视频入口并入参考图菜单，只在 `gemini-nano-banana-3` 显示「上传视频」和「上传视频 URL」。
+- [新增] 图片创作选择 `gemini-nano-banana-3` 后可附带一条公开视频地址或本地视频生成图片；其他模型不提供、也不发送视频。
 - [修复] AI 创作里已经失败的出图不再一直显示「图片创作中」，状态读取失败时停止转圈并显示原因。
-- [修复] AI 创作选择 `gemini-nano-banana-3` 时改为浏览器调用 `generateContent`，不再要求 OpenAI 图片接口。
+- [修复] 图片创作和 Agent 创作的 Banana 复用 GPT Image 服务端任务链路，不再向浏览器下发渠道凭据；分辨率和宽高比按面板所选传给模型。
 
 ## v0.18.16
 

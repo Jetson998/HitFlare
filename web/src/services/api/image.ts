@@ -5,14 +5,14 @@ import axios from "axios";
 
 import i18n from "@/i18n";
 import { effectiveOutputFormat, frameCountForRequest, frameDurationForRequest, type ImageOutputFormat } from "@/lib/image-output";
-import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
 import { dataUrlToFile } from "@/lib/image-utils";
 import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
 import { imageToDataUrl } from "@/services/image-storage";
 import { imageSizePresets, inferMediaScale } from "@/lib/media-size";
-import { isNanoBanana3, nanoBananaImageConfig } from "@/lib/nano-banana";
+import { isNanoBanana3, nanoBananaSelection, nanoBananaSize } from "@/lib/nano-banana";
 import type { ReferenceImage } from "@/types/image";
 
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
@@ -223,8 +223,14 @@ export function openAIImageFields(config: AiConfig) {
     return {...(quality ? {quality} : {}), ...(size ? {size} : {}), ...(background ? {background} : {}), ...(format !== "png" ? {outputFormat: format} : {}), ...(frameCount ? {frameCount: String(frameCount)} : {}), ...(frameDurationMs ? {frameDurationMs: String(frameDurationMs)} : {})};
 }
 
+export function serverImageFields(config: AiConfig) {
+    if (!isNanoBanana3(modelOptionName(config.model || config.imageModel))) return openAIImageFields(config);
+    const selection = nanoBananaSelection(config.size || "auto");
+    const size = selection ? nanoBananaSize(selection[0], selection[1]) : "auto";
+    return { size, ...(config.background === "transparent" ? { background: "transparent" as const } : {}) };
+}
+
 function resolveGeminiImageConfig(config: AiConfig) {
-    if (isNanoBanana3(config.model)) return nanoBananaImageConfig(...nanoBananaSelection(config), Boolean(normalizeBackground(config.background)));
     const value = config.size.trim();
     const dimensions = parseImageDimensions(value);
     const ratio = dimensions ? `${dimensions.width}:${dimensions.height}` : value;
@@ -232,13 +238,6 @@ function resolveGeminiImageConfig(config: AiConfig) {
     const imageSize = supportsGeminiImageSize(config.model) ? resolveGeminiImageSize(config.quality, dimensions) : undefined;
     const image = { ...(aspectRatio ? { aspectRatio } : {}), ...(imageSize ? { imageSize } : {}) };
     return Object.keys(image).length ? { imageConfig: image } : {};
-}
-
-function nanoBananaSelection(config: AiConfig): [string, string] {
-    const value = config.size.trim();
-    if (!value || value.toLowerCase() === "auto") return ["auto", "auto"];
-    const parts = value.split(/\s+/, 2);
-    return value.includes(" ") ? [parts[0], parts[1]] : ["auto", value];
 }
 
 function closestGeminiAspectRatio(value: string) {
@@ -750,6 +749,7 @@ function parseGeminiImagePayload(payload: GeminiPayload) {
 }
 
 export async function requestGeneration(config: AiConfig, prompt: string, options?: RequestOptions) {
+    if (isNanoBanana3(modelOptionName(config.model || config.imageModel))) throw new Error("Banana 图片任务必须由服务端派发");
     const requestConfig = await resolveModelRequestConfig(config, config.model || config.imageModel);
     const n = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
     const script = resolveModelScript(config, config.model || config.imageModel);
@@ -774,7 +774,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
             throw providerApiError(error,options?.generation?"图片模型请求未完成，请查看调用记录后手动处理":readAxiosError(error, apiText("requestFailed")),requestConfig.apiKey);
         }
     }
-    if (requestConfig.apiFormat === "gemini" || isNanoBanana3(requestConfig.model)) {
+    if (requestConfig.apiFormat === "gemini") {
         try {
             return await requestGeminiImages(requestConfig, prompt, [], n, options);
         } catch (error) {
@@ -809,6 +809,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
 }
 
 export async function requestEdit(config: AiConfig, prompt: string, references: ReferenceImage[], options?: RequestOptions) {
+    if (isNanoBanana3(modelOptionName(config.model || config.imageModel))) throw new Error("Banana 图片任务必须由服务端派发");
     const requestConfig = await resolveModelRequestConfig(config, config.model || config.imageModel);
     const n = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
     const requestPrompt = buildImageReferencePromptText(prompt, references);
@@ -835,7 +836,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
             throw providerApiError(error,options?.generation?"图片模型请求未完成，请查看调用记录后手动处理":readAxiosError(error, apiText("requestFailed")),requestConfig.apiKey);
         }
     }
-    if (requestConfig.apiFormat === "gemini" || isNanoBanana3(requestConfig.model)) {
+    if (requestConfig.apiFormat === "gemini") {
         try {
             return await requestGeminiImages(requestConfig, requestPrompt, references, n, options);
         } catch (error) {
