@@ -359,6 +359,7 @@ export default {
         home: "Home",
         canvas: "Infinite Canvas",
         image: "Image Studio",
+        xhsNote: "Product notes",
         video: "Video Creation",
         prompts: "Creative Inspiration",
         reversePrompt: "Hit Remix",

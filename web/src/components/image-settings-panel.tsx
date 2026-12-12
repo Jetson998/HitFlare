@@ -6,9 +6,9 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions, readMediaDimensions } from "@/lib/media-size";
-import { isNanoBanana3, NANO_BANANA_RATIOS, NANO_BANANA_SCALES } from "@/lib/nano-banana";
+import { isNanoBanana3, NANO_BANANA_RATIOS, NANO_BANANA_SCALES, nanoBananaSelection, nanoBananaSize } from "@/lib/nano-banana";
 import { closedTransparentNotice, effectiveOutputFormat, isExtendedImageQualityModel, isImage26Model, restoredPngNotice, snapFrameDuration, type ImageOutputFormat } from "@/lib/image-output";
-import { type AiConfig } from "@/stores/use-config-store";
+import { modelOptionName, type AiConfig } from "@/stores/use-config-store";
 
 const qualityOptions = [
     { value: "auto", labelKey: "auto" },
@@ -52,11 +52,11 @@ export function ImageSettingsPanel({ config, onConfigChange, onNotice, theme, sh
     const activeSize = config.size || "auto";
     const transparentBackground = config.background === "transparent";
     const formatModel = qualityModel || config.imageModel || config.model;
-    const nanoBanana = isNanoBanana3(formatModel);
+    const nanoBanana = isNanoBanana3(modelOptionName(formatModel));
     const scaleOptions = nanoBanana ? NANO_BANANA_SCALES : mediaScaleOptions;
     const ratioOptions = nanoBanana ? NANO_BANANA_RATIOS : mediaRatioOptions;
     const gifEnabled = isImage26Model(formatModel);
-    const outputFormat = showOutputFormat ? effectiveOutputFormat(formatModel, config.outputFormat) : "png";
+    const outputFormat = showOutputFormat && !nanoBanana ? effectiveOutputFormat(formatModel, config.outputFormat) : "png";
     const notify = (messages: string[]) => { if (messages.length) onNotice?.(messages); };
     const selectFormat = (format: ImageOutputFormat) => {
         if (format === "gif" && !gifEnabled) return;
@@ -78,17 +78,14 @@ export function ImageSettingsPanel({ config, onConfigChange, onNotice, theme, sh
         }
         onConfigChange("background", "transparent");
     };
-    const nanoParts = activeSize.split(" ");
-    const nanoScale = NANO_BANANA_SCALES.includes(nanoParts[0]) ? nanoParts[0] : "auto";
-    const nanoRatioValue = activeSize.includes(" ") ? nanoParts[1] : activeSize;
-    const nanoRatio = NANO_BANANA_RATIOS.some((item) => item.value === nanoRatioValue) ? nanoRatioValue : "auto";
+    const [nanoScale, nanoRatio] = nanoBananaSelection(activeSize) || ["auto", "auto"];
     const selectedScale = nanoBanana ? nanoScale : inferMediaScale(activeSize);
     const selectedRatio = nanoBanana ? nanoRatio : inferMediaRatio(activeSize);
     const dimensions = nanoBanana ? { width: 0, height: 0 } : readMediaDimensions(activeSize, selectedScale, selectedRatio);
     const plain = tone === "plain";
     const muted = plain ? "#6B7280" : theme.node.muted;
-    const applySize = (scale: string, ratio: string) => onConfigChange("size", nanoBanana ? (ratio === "auto" ? "auto" : scale === "auto" ? ratio : `${scale} ${ratio}`) : computeMediaSize(scale, ratio));
-    const selectScale = (scale: string) => applySize(scale, selectedRatio === "auto" ? "1:1" : selectedRatio);
+    const applySize = (scale: string, ratio: string) => onConfigChange("size", nanoBanana ? nanoBananaSize(scale, ratio) : computeMediaSize(scale, ratio));
+    const selectScale = (scale: string) => applySize(scale, !nanoBanana && selectedRatio === "auto" ? "1:1" : selectedRatio);
     const selectRatio = (ratio: string) => applySize(selectedScale, ratio);
     const updateDimension = (key: "width" | "height", value: number | null) => {
         const next = Math.max(1, Math.floor(value || dimensions[key] || 1024));
@@ -108,7 +105,7 @@ export function ImageSettingsPanel({ config, onConfigChange, onNotice, theme, sh
                 }}
             >
                 {showTitle ? <div className={plain ? "text-[15px] font-medium leading-6" : "text-lg font-semibold"}>{t("settingsPanels.image.title")}</div> : null}
-                <div className="space-y-2">
+                {nanoBanana ? null : <div className="space-y-2">
                     <SettingTitle color={muted}>{t("settingsPanels.image.quality")}</SettingTitle>
                     <div className={plain ? "grid grid-cols-4 gap-1.5" : `grid gap-2.5 ${availableQualityOptions.length > 4 ? "grid-cols-3" : "grid-cols-4"}`}>
                         {availableQualityOptions.map((item) => (
@@ -117,7 +114,7 @@ export function ImageSettingsPanel({ config, onConfigChange, onNotice, theme, sh
                             </OptionPill>
                         ))}
                     </div>
-                </div>
+                </div>}
                 <div className="space-y-2">
                     <SettingTitle color={muted}>{t("settingsPanels.image.resolution")}</SettingTitle>
                     <div className={plain ? "grid grid-cols-4 gap-1.5" : "grid grid-cols-4 gap-2.5"}>

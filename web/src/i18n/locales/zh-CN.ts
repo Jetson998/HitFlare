@@ -359,6 +359,7 @@ export default {
         home: "首页",
         canvas: "无限画布",
         image: "图片创作",
+        xhsNote: "商品笔记",
         video: "视频创作",
         prompts: "创作灵感",
         reversePrompt: "爆款复刻",

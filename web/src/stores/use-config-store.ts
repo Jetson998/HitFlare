@@ -205,11 +205,11 @@ export function resolveModelScript(config: AiConfig, value: string) {
     return findChannelModel(config, value)?.model.script?.trim() || "";
 }
 
-/** OpenAI-compatible image calls run on the server. Gemini and custom scripts stay in the browser. */
+/** Server image jobs support OpenAI-compatible calls and Nano Banana. */
 export function imageRunsOnServer(config: AiConfig, value = config.model || config.imageModel) {
-    if (!value || resolveModelScript(config, value) || isNanoBanana3(modelOptionName(value))) return false;
+    if (!value || resolveModelScript(config, value)) return false;
     const found = findChannelModel(config, value);
-    if (!found || found.channel.apiFormat === "gemini") return false;
+    if (!found || (found.channel.apiFormat === "gemini" && !isNanoBanana3(modelOptionName(value)))) return false;
     try {
         const url = new URL(found.channel.baseUrl);
         const host = url.hostname.replace(/^\[|\]$/g, "");

@@ -1,8 +1,9 @@
-import { AgentNavIcon, AssetsNavIcon, CanvasNavIcon, ImageNavIcon, LogsNavIcon, PromptsNavIcon, SearchNavIcon, StorageNavIcon, UsersNavIcon, VideoNavIcon } from "@/components/layout/nav-icons";
+import { AgentNavIcon, AssetsNavIcon, CanvasNavIcon, ImageNavIcon, LogsNavIcon, NoteNavIcon, PromptsNavIcon, SearchNavIcon, StorageNavIcon, UsersNavIcon, VideoNavIcon } from "@/components/layout/nav-icons";
 
 export const navigationTools = [
     { slug: "home", path: "/", icon: ImageNavIcon },
     { slug: "image", path: "/image", icon: ImageNavIcon },
+    { slug: "xhsNote", path: "/xhs-note", icon: NoteNavIcon },
     { slug: "agent", path: "/agent", icon: AgentNavIcon },
     { slug: "reversePrompt", path: "/reverse-prompt", icon: SearchNavIcon },
     { slug: "canvas", path: "/canvas", icon: CanvasNavIcon },

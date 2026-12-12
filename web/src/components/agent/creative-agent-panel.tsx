@@ -7,6 +7,7 @@ import { SettingsDialog } from "@/components/settings-dialog";
 import { ModelPicker } from "@/components/model-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { inferMediaRatio, inferMediaScale } from "@/lib/media-size";
+import { isNanoBanana3, nanoBananaSelection } from "@/lib/nano-banana";
 import { cancelGeneration } from "@/services/api/generations";
 import { useCreativeAgentStore } from "@/stores/use-creative-agent-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -441,11 +442,11 @@ function ImageParamsButton({ compact = false }: { compact?: boolean }) {
     const model = config.imageModel;
     const name = shortModelName(modelOptionName(model)) || "未配置";
     const quality = imageQualityOptionsForModel(model).some(item => item.value === config.quality) ? config.quality : "auto";
-    const scale = inferMediaScale(config.size);
-    const ratio = inferMediaRatio(config.size);
+    const nanoBanana = isNanoBanana3(modelOptionName(model));
+    const [scale, ratio] = nanoBanana ? nanoBananaSelection(config.size || "auto") || ["auto", "auto"] : [inferMediaScale(config.size), inferMediaRatio(config.size)];
     const count = Number(config.count) || 1;
     const showOutputFormat = imageRunsOnServer(config, model);
-    const summary = [name, imageQualityLabel(quality), scale, ratio, String(count)].filter(Boolean).join(" · ");
+    const summary = [name, nanoBanana ? "" : imageQualityLabel(quality), scale, ratio, String(count)].filter(Boolean).join(" · ");
     const notify = (messages: string[]) => messages.forEach((content, index) => window.setTimeout(() => message.open({ type: "info", content, duration: 2.5 }), index * 60));
     const pickerClass = "!h-9 !rounded-full !border-[#E6E8EE] !bg-white !px-3 !text-[13px] !shadow-none dark:!border-stone-700 dark:!bg-stone-950";
     return <>

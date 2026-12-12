@@ -16,6 +16,7 @@
 ## Development and Data
 
 - [HitFlare 本地体验服务拉起手册](hitflare/LOCAL_SERVICE_RUNBOOK.md)
+- [HitFlare v0.18.17 发布说明](hitflare/RELEASE_v0.18.17.md)
 - [HitFlare v0.18.15 发布说明](hitflare/RELEASE_v0.18.15.md)
 
 - [HitFlare 服务化方案复审（基于 v0.18.3 线上代码）](hitflare/SERVICEIZATION_CURRENT_RELEASE_REVIEW.md)
@@ -44,6 +45,7 @@
 - [HitFlare 窄屏适配需求](hitflare/NARROW_SCREEN_IMPLEMENTATION_PLAN.md)
 - [HitFlare 多租户多用户、数据隔离与权限方案](hitflare/MULTI_TENANT_USER_DATA_ISOLATION_PLAN.md)
 - [HitFlare 反推提示词功能方案](hitflare/REVERSE_PROMPT_FEATURE_PLAN.md)
+- [HitFlare 商品笔记产品与技术方案](hitflare/PRODUCT_NOTE_PLAN.md)
 - [HitFlare Image 2.6 GIF 兼容与参数冲突方案](hitflare/IMAGE_2_6_GIF_COMPATIBILITY_PLAN.md)
 - [HitFlare 视觉拆解与反推提示词升级方案（图片优先）](hitflare/VISUAL_ANALYSIS_AND_REVERSE_PROMPT_UPGRADE_PLAN.md)
 - [Image visual analysis frontend integration](hitflare/VISUAL_ANALYSIS_FRONTEND_INTEGRATION.md)

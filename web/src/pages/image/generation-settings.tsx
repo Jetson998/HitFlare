@@ -9,6 +9,7 @@ import { ModelPicker } from "@/components/model-picker";
 import { SettingsDialog } from "@/components/settings-dialog";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { inferMediaRatio, inferMediaScale } from "@/lib/media-size";
+import { isNanoBanana3, nanoBananaSelection } from "@/lib/nano-banana";
 import { imageRunsOnServer, modelOptionName, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
@@ -25,11 +26,11 @@ export function GenerationSettings({ disabled = false }: { disabled?: boolean })
     const model = config.imageModel || config.model;
     const name = shortModelName(modelOptionName(model)) || t("settingsPanels.model.select");
     const quality = imageQualityOptionsForModel(model).some((item) => item.value === config.quality) ? config.quality : "auto";
-    const scale = inferMediaScale(config.size);
-    const ratio = inferMediaRatio(config.size);
+    const nanoBanana = isNanoBanana3(modelOptionName(model));
+    const [scale, ratio] = nanoBanana ? nanoBananaSelection(config.size || "auto") || ["auto", "auto"] : [inferMediaScale(config.size), inferMediaRatio(config.size)];
     const count = Number(config.count) || 1;
     const showOutputFormat = imageRunsOnServer(config, model);
-    const summary = [name, imageQualityLabel(quality), scale, ratio, String(count)].filter(Boolean).join(" · ");
+    const summary = [name, nanoBanana ? "" : imageQualityLabel(quality), scale, ratio, String(count)].filter(Boolean).join(" · ");
     const notify = (messages: string[]) => messages.forEach((content, index) => window.setTimeout(() => message.open({ type: "info", content, duration: 2.5 }), index * 60));
     const title = t("imageWorkbench.generationSettings");
 

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {mkdir,mkdtemp,rm} from "node:fs/promises";
+import {mkdir,mkdtemp,readFile,rm} from "node:fs/promises";
 import {join} from "node:path";
 import {createHash,randomUUID} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
@@ -12,6 +12,8 @@ import {imageOutputRequest} from "./image-jobs.mjs";
 import sharp from "sharp";
 
 const channel={...testChannel,models:[{name:"gpt-image-2",capability:"image"}]};
+const banana = "gemini-nano-banana-3";
+const bananaImage = {candidates: [{content: {parts: [{text: "generated"}, {inlineData: {mimeType: "image/png", data: png.toString("base64")}}]}}], usageMetadata: {totalTokenCount: 12}};
 function deferred(){let resolve,reject;const promise=new Promise((res,rej)=>{resolve=res;reject=rej;});return {promise,resolve,reject};}
 async function lab(t,imageFetch,agentModel){
     const root=new URL("../.local/serviceization/",import.meta.url);await mkdir(root,{recursive:true});const dir=await mkdtemp(join(root.pathname,"image-jobs-"));
@@ -231,3 +233,115 @@ test("Agent rejects pixel violations before creating a generation and accepts sm
     assert.equal((await api("/api/generations?kind=image")).data.tasks.length, 1);
     assert.deepEqual(requests, [{model:"gpt-image-2.6-flare",prompt:"synthetic animated plan",n:1,output_format:"gif",size:"512x512",frame_count:7,frame_duration_ms:120}]);
 });
+
+test("Banana image dispatch keeps video inputs on the task and retries on the server", async t => {
+    const requests = [];
+    const {api} = await lab(t, async (url, options) => {
+        let body = options.body;
+        if (typeof body !== "string") {
+            const chunks = [];
+            for await (const chunk of body) chunks.push(Buffer.from(chunk));
+            body = Buffer.concat(chunks).toString("utf8");
+            assert.equal(Number(options.headers["Content-Length"]), Buffer.byteLength(body));
+        }
+        requests.push({url, options, body: JSON.parse(body)});
+        if (requests.length === 1) return Response.json({error: {status: "UNAVAILABLE", message: "Try again"}}, {status: 503});
+        return Response.json(bananaImage, {headers: {"x-request-id": "req-banana"}});
+    });
+    assert.equal((await api("/api/workspace/channels", "POST", {...channel, models: [...channel.models, {name: banana, capability: "image"}]})).status, 200);
+    const videoBytes = await readFile(new URL("./fixtures/serviceization/video.webm", import.meta.url));
+    const stored = await api("/api/workspace/media?kind=video", "POST", videoBytes);
+    assert.equal(stored.status, 201);
+    const image = (await api("/api/workspace/media?kind=image", "POST", png)).data.media;
+    const video = {storageKey: stored.data.media.id, name: "sample.webm"};
+    const create = (overrides = {}) => api("/api/generations", "POST", {clientRequestId: randomUUID(), kind: "image", channelId: channel.id, model: banana, prompt: "video poster 香蕉", requestedCount: 1, params: {systemPrompt: "Keep the scene"}, references: [], ...overrides});
+    assert.equal((await create({model: "gpt-image-2", video})).status, 400);
+    assert.equal((await create({video: {storageKey: image.id}})).status, 415);
+    assert.equal((await create({video: {uri: "http://127.0.0.1/video.mp4"}})).status, 400);
+    const task = (await create({video, references: [{id: "reference", name: "picture.png", type: "image/png", storageKey: image.id}]})).data.task;
+    const path = `/api/generations/${task.taskId}`;
+    assert.equal((await api(`${path}/calls`, "POST", {slotIndex: 0, callId: randomUUID()})).status, 409);
+    assert.equal((await api(`${path}/dispatch`, "POST", {slotIndex: 0, size: "1024x1024"})).status, 400);
+    assert.equal(requests.length, 0);
+    const params = {slotIndex: 0, size: "2k 16:9", background: "transparent"};
+    assert.equal((await api(`${path}/dispatch`, "POST", params)).status, 202);
+    const failed = await waitImageTask(api, path);
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.calls[0].upstreamHttpStatus, 503);
+    assert.deepEqual(failed.video, video);
+    assert.equal((await api(`/api/workspace/media/${video.storageKey}`, "DELETE")).status, 409);
+    assert.equal((await api(`${path}/dispatch`, "POST", {...params, retryOfCallId: failed.calls[0].callId})).status, 202);
+    const done = await waitImageTask(api, path);
+    assert.equal(done.status, "succeeded");
+    assert.equal(done.calls[1].retryOfCallId, done.calls[0].callId);
+    assert.equal(done.calls[1].executionMode, "server");
+    assert.equal(done.calls[1].reportSource, "server_observed");
+    assert.equal(done.calls[1].provider, "gemini");
+    assert.equal(done.calls[1].usage.totalTokenCount, 12);
+    assert.equal(done.outputs[0].media.mimeType, "image/png");
+    assert.equal(requests.length, 2);
+    const [first, retry] = requests;
+    assert.deepEqual(retry.body, first.body);
+    assert.equal(retry.url, `https://provider.example/v1/models/${banana}:generateContent`);
+    assert.equal(retry.options.headers["x-goog-api-key"], channel.apiKey);
+    assert.deepEqual(retry.body.generationConfig, {responseModalities: ["TEXT", "IMAGE"], imageConfig: {imageSize: "2K", aspectRatio: "16:9", background: "transparent"}});
+    const [clip, reference, prompt] = retry.body.contents[0].parts;
+    assert.deepEqual(clip, {inlineData: {mimeType: "video/webm", data: videoBytes.toString("base64")}});
+    assert.deepEqual(reference, {inlineData: {mimeType: "image/png", data: png.toString("base64")}});
+    assert.match(prompt.text, /参考图片编号.*图片1[\s\S]*video poster 香蕉/);
+    assert.deepEqual(retry.body.systemInstruction, {parts: [{text: "Keep the scene"}]});
+
+    const uri = "https://www.youtube.com/watch?v=UTdfxFyOQTI";
+    const linked = (await create({video: {uri}})).data.task;
+    const linkPath = `/api/generations/${linked.taskId}`;
+    assert.equal((await api(`${linkPath}/dispatch`, "POST", {slotIndex: 0, size: "4k"})).status, 202);
+    assert.equal((await waitImageTask(api, linkPath)).status, "succeeded");
+    assert.deepEqual(requests.at(-1).body.contents[0].parts[0], {fileData: {fileUri: uri, mimeType: "video/mp4"}});
+    assert.deepEqual(requests.at(-1).body.generationConfig.imageConfig, {imageSize: "4K"});
+});
+
+test("Agent Banana plan uses the same server image jobs with a Gemini channel", async t => {
+    const requests = [];
+    const model = {configured: true, model: "test-model", generate: async () => ({type: "creative_plan", goal: "Banana 验收", prompt: "mock poster", references: []})};
+    const {api} = await lab(t, async (url, options) => {
+        requests.push({url, body: JSON.parse(options.body)});
+        return Response.json(bananaImage);
+    }, model);
+    await api("/api/workspace/channels", "POST", {...channel, models: [{name: "test-model", capability: "text"}]});
+    for (const [id, baseUrl] of [["gemini-lab", "https://provider.example"], ["gemini-private", "http://127.0.0.1:9999"]]) {
+        assert.equal((await api("/api/workspace/channels", "POST", {...channel, id, baseUrl, apiFormat: "gemini", models: [{name: banana, capability: "image"}]})).status, 200);
+    }
+    const thread = (await api("/api/agent/threads", "POST", {})).data.thread;
+    assert.equal((await api(`/api/agent/threads/${thread.id}/turns`, "POST", {requestId: randomUUID(), draftVersion: thread.draft.version, message: "test plan", referenceIds: [], agent: {channelId: channel.id, model: "test-model"}})).status, 202);
+    let card;
+    for (let i = 0; i < 100 && !card; i++) {
+        card = (await api(`/api/agent/threads/${thread.id}`)).data.thread.messages.find(item => item.content?.type === "creative_plan");
+        if (!card) await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(card);
+    const path = `/api/agent/threads/${thread.id}/plans/${card.itemId}/generate`;
+    const fields = {version: card.version, image: {channelId: "gemini-lab", model: banana}, size: "1:4"};
+    assert.equal((await api(path, "POST", {...fields, image: {...fields.image, channelId: "gemini-private"}})).status, 403);
+    assert.equal((await api("/api/generations?kind=image")).data.tasks.length, 0);
+    assert.equal(requests.length, 0);
+    const response = await api(path, "POST", fields);
+    assert.equal(response.status, 202);
+    const item = response.data.thread.messages.find(item => item.itemId === card.itemId);
+    const done = await waitImageTask(api, `/api/generations/${item.imageTask.taskId}`);
+    assert.equal(done.status, "succeeded");
+    assert.equal(done.calls[0].executionMode, "server");
+    assert.equal(done.calls[0].reportSource, "server_observed");
+    assert.equal(done.outputs[0].saveStatus, "saved");
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, `https://provider.example/v1beta/models/${banana}:generateContent`);
+    assert.deepEqual(requests[0].body.generationConfig.imageConfig, {aspectRatio: "1:4"});
+});
+
+async function waitImageTask(api, path) {
+    for (let i = 0; i < 100; i++) {
+        const {data: {task}} = await api(path);
+        if (task.status !== "running") return task;
+        await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail("image task did not finish");
+}

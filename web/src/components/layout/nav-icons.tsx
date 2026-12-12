@@ -14,6 +14,10 @@ export function ImageNavIcon(props: IconProps) {
     return <NavIcon {...props}><path d="M12 4.2 13.15 9.1 18 10.25 13.15 11.4 12 16.3 10.85 11.4 6 10.25 10.85 9.1 12 4.2Z" /></NavIcon>;
 }
 
+export function NoteNavIcon(props: IconProps) {
+    return <NavIcon {...props}><rect x="7" y="4.5" width="10" height="15" rx="2" /><path d="M9.5 8.5h5M9.5 11.5h3.5" /></NavIcon>;
+}
+
 export function AgentNavIcon(props: IconProps) {
     return <NavIcon {...props}><path d="M7 6.8h10a2.7 2.7 0 0 1 2.7 2.7v4.2A2.7 2.7 0 0 1 17 16.4h-6.2L7.2 18.6v-2.2H7A2.7 2.7 0 0 1 4.3 13.7V9.5A2.7 2.7 0 0 1 7 6.8Z" /></NavIcon>;
 }

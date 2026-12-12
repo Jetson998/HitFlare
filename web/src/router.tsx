@@ -1,28 +1,35 @@
+import { lazy, Suspense } from "react";
 import { createBrowserRouter, Outlet } from "react-router-dom";
 
 import { AnalyticsTracker } from "@/components/layout/analytics-tracker";
 import { AdminGuard, AuthGuard } from "@/components/layout/auth-guard";
 import UserLayout from "@/layouts/user-layout";
-import AdminUsersPage from "@/pages/admin/users";
-import AdminLogsPage from "@/pages/admin/logs";
-import AdminStoragePage from "@/pages/admin/storage";
-import AgentPage from "@/pages/agent";
-import AssetsPage from "@/pages/assets";
-import CanvasPage from "@/pages/canvas";
-import CanvasProjectPage from "@/pages/canvas/project";
-import ConfigPage from "@/pages/config";
-import HomePage from "@/pages/home";
-import ImagePage from "@/pages/image";
-import LoginPage from "@/pages/login";
-import NotFound from "@/pages/not-found";
-import PromptsPage from "@/pages/prompts";
-import ReversePromptPage from "@/pages/reverse-prompt";
-import VideoPage from "@/pages/video";
+
+const AdminUsersPage = lazy(() => import("@/pages/admin/users"));
+const AdminLogsPage = lazy(() => import("@/pages/admin/logs"));
+const AdminStoragePage = lazy(() => import("@/pages/admin/storage"));
+const AgentPage = lazy(() => import("@/pages/agent"));
+const AssetsPage = lazy(() => import("@/pages/assets"));
+const CanvasPage = lazy(() => import("@/pages/canvas"));
+const CanvasProjectPage = lazy(() => import("@/pages/canvas/project"));
+const ConfigPage = lazy(() => import("@/pages/config"));
+const HomePage = lazy(() => import("@/pages/home"));
+const ImagePage = lazy(() => import("@/pages/image"));
+const XhsNotePage = lazy(() => import("@/pages/xhs-note"));
+const LoginPage = lazy(() => import("@/pages/login"));
+const NotFound = lazy(() => import("@/pages/not-found"));
+const PromptsPage = lazy(() => import("@/pages/prompts"));
+const ReversePromptPage = lazy(() => import("@/pages/reverse-prompt"));
+const VideoPage = lazy(() => import("@/pages/video"));
+
+function Page({ children }) {
+    return <Suspense fallback={null}>{children}</Suspense>;
+}
 
 export const router = createBrowserRouter([
     {
         path: "/login",
-        element: <LoginPage />,
+        element: <Page><LoginPage /></Page>,
     },
     {
         element: <AuthGuard />,
@@ -35,24 +42,25 @@ export const router = createBrowserRouter([
                     </UserLayout>
                 ),
                 children: [
-                    { path: "/", element: <HomePage /> },
-                    { path: "/image", element: <ImagePage /> },
-                    { path: "/video", element: <VideoPage /> },
-                    { path: "/assets", element: <AssetsPage /> },
-                    { path: "/prompts", element: <PromptsPage /> },
-                    { path: "/reverse-prompt", element: <ReversePromptPage /> },
-                    { path: "/agent", element: <AgentPage /> },
-                    { path: "/config", element: <ConfigPage /> },
+                    { path: "/", element: <Page><HomePage /></Page> },
+                    { path: "/image", element: <Page><ImagePage /></Page> },
+                    { path: "/xhs-note", element: <Page><XhsNotePage /></Page> },
+                    { path: "/video", element: <Page><VideoPage /></Page> },
+                    { path: "/assets", element: <Page><AssetsPage /></Page> },
+                    { path: "/prompts", element: <Page><PromptsPage /></Page> },
+                    { path: "/reverse-prompt", element: <Page><ReversePromptPage /></Page> },
+                    { path: "/agent", element: <Page><AgentPage /></Page> },
+                    { path: "/config", element: <Page><ConfigPage /></Page> },
                     { element: <AdminGuard />, children: [
-                        { path: "/canvas", element: <CanvasPage /> },
-                        { path: "/canvas/:id", element: <CanvasProjectPage /> },
-                        { path: "/admin/users", element: <AdminUsersPage /> },
-                        { path: "/admin/logs", element: <AdminLogsPage /> },
-                        { path: "/admin/storage", element: <AdminStoragePage /> },
+                        { path: "/canvas", element: <Page><CanvasPage /></Page> },
+                        { path: "/canvas/:id", element: <Page><CanvasProjectPage /></Page> },
+                        { path: "/admin/users", element: <Page><AdminUsersPage /></Page> },
+                        { path: "/admin/logs", element: <Page><AdminLogsPage /></Page> },
+                        { path: "/admin/storage", element: <Page><AdminStoragePage /></Page> },
                     ] },
                 ],
             },
         ],
     },
-    { path: "*", element: <NotFound /> },
+    { path: "*", element: <Page><NotFound /></Page> },
 ]);

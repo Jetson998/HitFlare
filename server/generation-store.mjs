@@ -5,6 +5,8 @@ import {createHash,randomUUID} from "node:crypto";
 import {DEFAULT_TENANT_ID,transaction,assertColumns,hasUserTables,backupBeforeMigration} from "./storage-safety.mjs";
 import {InputError} from "./catalog.mjs";
 import {safeCode, safeProviderMessage} from "./call-metadata.mjs";
+import {isNanoBanana3} from "../shared/nano-banana.mjs";
+import {nanoBananaVideoUri} from "./nano-banana-image.mjs";
 
 const hash=value=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export const GENERATION_SCHEMA={
@@ -78,7 +80,7 @@ export async function createGenerationStore(dataDir,workspace) {
         function secrets(owner,row) {
             const payload=JSON.parse(taskRow(owner,row.task_id).payload_json);
             let key="";try {key=workspace.runtimeSecret(owner,row.channel_id).apiKey;} catch {}
-            return [key,payload.prompt,payload.params.systemPrompt].filter(Boolean);
+            return [key,payload.prompt,payload.params.systemPrompt,payload.video?.uri].filter(Boolean);
         }
         function safeMetadata(owner,row,input) {
             const sensitive=secrets(owner,row),fingerprints=JSON.parse(row.metadata_json || "{}").sensitiveFragments || [];
@@ -103,6 +105,12 @@ export async function createGenerationStore(dataDir,workspace) {
             if(old){if(old.input_hash!==fingerprint || old.deleted_at) throw new InputError("生成请求幂等标识冲突",409);return detail(owner,old.id);}
             workspace.modelConfig(owner,input.channelId,input.model,input.kind);
             for(const ref of input.references) if(workspace.media(owner,ref.storageKey).mime.split("/")[0]!=="image") throw new InputError("参考图类型无效",415);
+            if (input.video) {
+                if (input.kind !== "image" || !isNanoBanana3(input.model)) throw new InputError("视频生成图片仅支持 gemini-nano-banana-3", 400);
+                if ("storageKey" in input.video) {
+                    if (!workspace.media(owner,input.video.storageKey).mime.startsWith("video/")) throw new InputError("参考视频类型无效", 415);
+                } else nanoBananaVideoUri(input.video.uri);
+            }
             const id=randomUUID(),now=new Date().toISOString();
             db.prepare("INSERT INTO tasks(id,tenant_id,owner_user_id,request_id,input_hash,kind,payload_json,created_at) VALUES(?,?,?,?,?,?,?,?)").run(id,DEFAULT_TENANT_ID,owner,input.clientRequestId,fingerprint,input.kind,JSON.stringify(input),now);
             return detail(owner,id);
@@ -113,6 +121,7 @@ export async function createGenerationStore(dataDir,workspace) {
             if(existing){if(existing.owner_user_id!==owner || existing.task_id!==taskId || existing.input_hash!==hash(input)) throw new InputError("调用标识冲突",409);return callDto(existing);}
             const previous=db.prepare("SELECT * FROM calls WHERE task_id=? AND slot_index=? ORDER BY attempt_no DESC LIMIT 1").get(taskId,input.slotIndex);
             const payload=JSON.parse(task.payload_json);
+            if (task.kind === "image" && isNanoBanana3(payload.model)) throw new InputError("Banana 图片任务必须由服务端派发", 409);
             const scripted=input.additionalCall && workspace.listChannels(owner).find(channel=>channel.id===payload.channelId)?.models.find(model=>model.name===payload.model)?.script;
             if(input.additionalCall && !scripted)throw new InputError("此渠道模型没有配置调用脚本",403);
             if(previous && !scripted && (!["failed","unknown","cancelled"].includes(JSON.parse(previous.metadata_json).status) || input.retryOfCallId!==previous.id)) throw new InputError("只能显式重试原失败或未知调用",409);
@@ -167,7 +176,7 @@ export async function createGenerationStore(dataDir,workspace) {
             const saved=outputs.filter(o=>o.saveStatus==="saved").length,produced=outputs.length;
             const summary={taskId:id,kind:row.kind,createdAt:row.created_at,status,prompt:payload.prompt,params:payload.params,channelId:payload.channelId,model:payload.model,requestedCount:payload.requestedCount,successCount:produced,failCount:latest.filter(call=>["failed","unknown","cancelled"].includes(call.status)).length,durationMs:Math.max(0,...calls.map(call=>Number(call.durationMs)||0)),thumbMediaId:outputs.find(output=>output.media)?.media.id || null,saveStatus:produced && saved===produced ? "saved" : outputs.some(output=>output.saveStatus==="failed") ? "failed" : "pending",serverHeld:calls.some(call=>call.executionMode==="server"),hasCalls:calls.length>0};
             db.prepare("UPDATE tasks SET list_title=?,list_status=?,list_success_count=?,list_fail_count=?,list_duration_ms=?,list_thumb_media_id=?,list_save_status=?,list_server_held=?,list_has_calls=?,list_channel_id=?,list_model=?,list_requested_count=? WHERE id=?").run((payload.prompt || "").trim().slice(0,18),status,summary.successCount,summary.failCount,summary.durationMs,summary.thumbMediaId,summary.saveStatus,summary.serverHeld?1:0,summary.hasCalls?1:0,payload.channelId || "",payload.model || "",payload.requestedCount || 0,id);
-            return {...summary,references:payload.references.map(ref=>({...ref,dataUrl:workspace.mediaDto(workspace.media(owner,ref.storageKey)).url})),calls,outputs,operations:db.prepare("SELECT metadata_json,created_at FROM operations WHERE task_id=? ORDER BY created_at").all(id).map(op=>({...JSON.parse(op.metadata_json),createdAt:op.created_at})),producedOutputCount:produced,savedOutputCount:saved};
+            return {...summary,...(payload.video ? {video:payload.video} : {}),references:payload.references.map(ref=>({...ref,dataUrl:workspace.mediaDto(workspace.media(owner,ref.storageKey)).url})),calls,outputs,operations:db.prepare("SELECT metadata_json,created_at FROM operations WHERE task_id=? ORDER BY created_at").all(id).map(op=>({...JSON.parse(op.metadata_json),createdAt:op.created_at})),producedOutputCount:produced,savedOutputCount:saved};
         }
         for(const row of db.prepare("SELECT id,owner_user_id FROM tasks WHERE deleted_at IS NULL AND list_status=''").all()) detail(row.owner_user_id,row.id);
         const summaryDto=row=>({taskId:row.id,kind:row.kind,createdAt:row.created_at,status:row.list_status,prompt:row.list_title,params:{},channelId:row.list_channel_id,model:row.list_model,requestedCount:row.list_requested_count,successCount:row.list_success_count,failCount:row.list_fail_count,durationMs:row.list_duration_ms,thumbMediaId:row.list_thumb_media_id,saveStatus:row.list_save_status,serverHeld:Boolean(row.list_server_held),hasCalls:Boolean(row.list_has_calls),title:row.list_title});
@@ -254,7 +263,7 @@ export async function createGenerationStore(dataDir,workspace) {
             if(input.status==="succeeded") for(let index=0;index<(input.producedOutputCount || 0);index++) db.prepare("INSERT OR IGNORE INTO outputs VALUES(?,?,?,NULL,'pending')").run(randomUUID(),id,index);
             return detail(owner,row.task_id);
         }
-        function mediaReferences(){const refs=[];for(const row of db.prepare("SELECT payload_json FROM tasks WHERE deleted_at IS NULL").all()) refs.push(...JSON.parse(row.payload_json).references.map(ref=>ref.storageKey));refs.push(...db.prepare("SELECT o.media_id FROM outputs o JOIN calls c ON c.id=o.call_id JOIN tasks t ON t.id=c.task_id WHERE t.deleted_at IS NULL AND o.media_id IS NOT NULL").all().map(o=>o.media_id));return refs;}
+        function mediaReferences(){const refs=[];for(const row of db.prepare("SELECT payload_json FROM tasks WHERE deleted_at IS NULL").all()){const payload=JSON.parse(row.payload_json);refs.push(...payload.references.map(ref=>ref.storageKey));if(payload.video?.storageKey)refs.push(payload.video.storageKey);}refs.push(...db.prepare("SELECT o.media_id FROM outputs o JOIN calls c ON c.id=o.call_id JOIN tasks t ON t.id=c.task_id WHERE t.deleted_at IS NULL AND o.media_id IS NOT NULL").all().map(o=>o.media_id));return refs;}
         function adminCalls(){return db.prepare("SELECT c.*,t.kind FROM calls c JOIN tasks t ON t.id=c.task_id").all().map(row=>{const {providerTaskId,...metadata}=callDto(row);return {ownerUserId:row.owner_user_id,taskType:row.kind,...metadata};});}
         function adminOperations(){return db.prepare("SELECT o.*,t.owner_user_id,t.kind,c.channel_id,c.model,c.host FROM operations o JOIN tasks t ON t.id=o.task_id LEFT JOIN calls c ON c.id=o.call_id").all().map(row=>({operationId:row.id,taskId:row.task_id,callId:row.call_id,ownerUserId:row.owner_user_id,taskType:row.kind,channelId:row.channel_id || null,model:row.model || null,baseUrlHost:row.host || null,createdAt:row.created_at,...JSON.parse(row.metadata_json)}));}
         return {adminOperations,adminOutputCounts:()=>Object.fromEntries(db.prepare("SELECT call_id,COUNT(*) AS count FROM outputs WHERE save_status='saved' GROUP BY call_id").all().map(row=>[row.call_id,row.count])),createTask,createCall,createServerCall,observeServer,report,bindOutput,operation,detail,list,summaries,pageSummaries,activeSummaries,stop,mediaReferences,adminCalls,close:()=>db.close()};

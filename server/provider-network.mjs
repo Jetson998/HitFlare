@@ -15,10 +15,13 @@ export function publicAddress(value) {
     try { return ipaddr.process(value).range() === "unicast"; } catch { return false; }
 }
 export function validateProviderUrl(value) {
+    return validatePublicUrl(value, { allowSearch: false });
+}
+export function validatePublicUrl(value, { allowSearch = false } = {}) {
     try {
         const url = new URL(value);
         const host = url.hostname.replace(/^\[|\]$/g, "");
-        return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash && (!ipaddr.isValid(host) || publicAddress(host));
+        return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password && !url.hash && (allowSearch || !url.search) && (!ipaddr.isValid(host) || publicAddress(host));
     } catch { return false; }
 }
 export function providerProxy(env = process.env) {

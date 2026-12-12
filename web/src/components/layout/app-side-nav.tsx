@@ -16,7 +16,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 const groups = [
-    { id: "create", label: "groupCreate", slugs: ["image", "agent", "reversePrompt"], pinBottom: false },
+    { id: "create", label: "groupCreate", slugs: ["image", "xhsNote", "agent", "reversePrompt"], pinBottom: false },
     { id: "library", label: "", slugs: ["assets", "prompts"], pinBottom: false },
     { id: "admin", label: "groupAdmin", slugs: ["users", "logs", "storage"], pinBottom: false },
     { id: "experimental", label: "groupExperimental", slugs: ["canvas", "video"], pinBottom: true },
